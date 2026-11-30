@@ -8,7 +8,7 @@ description = "Repackage and sign a Hay Day APK so it connects to a custom serve
 [dependencies]
 anyhow = "1.0.95"
 clap = { version = "4.6.10", features = ["derive"] }
-zip = { version = "9.8.2", default-features = false, features = ["deflate"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 sha2 = "0.11.2"
 rsa = { version = "0.10", features = ["pkcs1v15"] }
 p12-keystore = "0.4"
