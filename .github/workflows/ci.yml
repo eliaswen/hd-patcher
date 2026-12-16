@@ -269,6 +269,7 @@ jobs:
             range="HEAD"
             heading="## Commits"
           fi
+          echo "RELEASE_RANGE=${range}" >> "$GITHUB_ENV"
 
           echo "$heading" > release-notes.md
           echo >> release-notes.md
@@ -278,6 +279,86 @@ jobs:
               "$short_sha" "$SERVER_URL" "$REPOSITORY" "$sha" "$subject"
           done < <(git log --reverse --pretty=tformat:'%H%x09%s' "$range") \
             >> release-notes.md
+
+      # Puts a summary above the commit list, written by a model on the
+      # self-hosted LiteLLM proxy (OpenAI-compatible). Skipped when the
+      # AI_API_KEY secret or the AI_MODEL variable is unset. If the call fails,
+      # the release still goes out with the plain commit list.
+      - name: Summarize release with AI
+        continue-on-error: true
+        env:
+          AI_API_URL: ${{ vars.AI_API_URL || 'https://api.ewenlau.net' }}
+          AI_API_KEY: ${{ secrets.AI_API_KEY }}
+          AI_MODEL: ${{ vars.AI_MODEL }}
+          VERSION: ${{ needs.release_metadata.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$AI_API_KEY" || -z "$AI_MODEL" ]]; then
+            echo "AI_API_KEY secret or AI_MODEL variable not set; skipping summary."
+            exit 0
+          fi
+
+          work="$RUNNER_TEMP/ai-summary"
+          mkdir -p "$work"
+
+          # Subjects and bodies, without trailers, capped to fit a small context.
+          git log --reverse --pretty=tformat:'- %s%n%b' "$RELEASE_RANGE" \
+            | grep -viE '^(co-authored-by|signed-off-by):' \
+            | grep -v '^[[:space:]]*$' \
+            | head -c 24000 > "$work/commits.txt"
+
+          jq -n \
+            --arg model "$AI_MODEL" \
+            --arg version "$VERSION" \
+            --rawfile commits "$work/commits.txt" \
+            '{
+              model: $model,
+              max_tokens: 32768,
+              messages: [
+                {
+                  role: "system",
+                  content: "You write release notes for hd-patcher, a command-line tool written in Rust that repackages a game APK so it connects to a server of your choice. Summarize the commits you are given as 3 to 8 Markdown bullet points for people who use the tool. Group related commits, lead with features and fixes, and leave out docs, CI and chore commits unless they matter to users. Describe only changes that appear in the commits. Output only the bullet points: no heading, no introduction, no closing remark."
+                },
+                {
+                  role: "user",
+                  content: ("Release \($version). Commits since the previous release:\n\n" + $commits)
+                }
+              ]
+            }' > "$work/request.json"
+
+          # Generous timeout: the model may need loading onto the GPU first,
+          # and it thinks before it answers.
+          curl -sS --fail-with-body --max-time 900 \
+            -H "Authorization: Bearer $AI_API_KEY" \
+            -H 'Content-Type: application/json' \
+            --data "@$work/request.json" \
+            "${AI_API_URL%/}/v1/chat/completions" > "$work/response.json"
+
+          # Drop any <think> block a reasoning model left in the content.
+          jq -r '.choices[0].message.content // empty' "$work/response.json" \
+            | perl -0pe 's/<think>.*?<\/think>\s*//s' > "$work/summary.md"
+
+          finish="$(jq -r '.choices[0].finish_reason // "unknown"' "$work/response.json")"
+          if [[ "$finish" != "stop" ]]; then
+            echo "::warning::The model stopped with finish_reason=${finish}; publishing the commit list only."
+            exit 0
+          fi
+          if ! grep -q '[^[:space:]]' "$work/summary.md"; then
+            echo "::warning::The model returned no summary; publishing the commit list only."
+            exit 0
+          fi
+
+          {
+            echo "## Summary"
+            echo
+            cat "$work/summary.md"
+            echo
+            echo "_Summary written by AI. The commits below are the full record._"
+            echo
+            cat release-notes.md
+          } > "$work/release-notes.md"
+          mv "$work/release-notes.md" release-notes.md
 
       - name: Publish release
         env:
