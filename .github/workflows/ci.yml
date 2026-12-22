@@ -212,6 +212,92 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+
+  verify_archive_handoff:
+    name: Verify unsigned archive handoff
+    needs: [release_metadata, build]
+    if: github.event_name != 'workflow_dispatch' && needs.release_metadata.outputs.is_release == 'false'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Download archives with the candidate release downloader
+        uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Verify all six archives and four packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob dotglob
+          files=(dist/*)
+          debs=(dist/*.deb)
+          rpms=(dist/*.rpm)
+          [[ ${#files[@]} -eq 10 && ${#debs[@]} -eq 2 && ${#rpms[@]} -eq 2 ]]
+          for file in "${files[@]}"; do
+            [[ -f "$file" && -s "$file" ]]
+          done
+          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin aarch64-linux-android x86_64-linux-android; do
+            tar -tzf "dist/${PACKAGE}-dev-${target}.tar.gz" >/dev/null
+          done
+          unzip -tq "dist/${PACKAGE}-dev-x86_64-pc-windows-msvc.zip"
+          for file in "${debs[@]}"; do
+            dpkg-deb --info "$file" >/dev/null
+          done
+
+  verify_pages_artifact:
+    name: Verify Pages metadata and artifact without deployment
+    needs: [release_metadata, verify_archive_handoff]
+    if: github.event_name != 'workflow_dispatch' && needs.release_metadata.outputs.is_release == 'false'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read
+
+    steps:
+      - name: Read existing Pages metadata
+        id: pages
+        uses: actions/configure-pages@v5
+        with:
+          enablement: false
+
+      - name: Create a disposable Pages fixture
+        env:
+          BASE_URL: ${{ steps.pages.outputs.base_url }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$BASE_URL" == https://* ]]
+          mkdir -p site/deb site/rpm
+          printf '<p>CI fixture only</p>\n' > site/index.html
+          printf 'fixture\n' > site/deb/Packages
+          printf 'fixture\n' > site/rpm/repomd.xml
+
+      - name: Upload Pages artifact with candidate action
+        uses: actions/upload-pages-artifact@v5
+        with:
+          name: pages-ci-smoke
+          path: site
+          retention-days: 1
+
+      - name: Download Pages test artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: pages-ci-smoke
+          path: pages-test
+
+      - name: Verify Pages tar contents
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s pages-test/artifact.tar
+          for file in index.html deb/Packages rpm/repomd.xml; do
+            tar -xOf pages-test/artifact.tar "./$file" | cmp "site/$file" -
+          done
+
   release:
     name: Create release
     needs: [release_metadata, test, build]
