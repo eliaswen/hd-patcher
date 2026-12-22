@@ -53,8 +53,9 @@ pattern is ambiguous or missing. Other versions are rejected, not guessed at.
    the legal note below before distributing or using it.
 5. **`--allow-local-ranges`:** allows private-IPv4 servers on both ABIs. On
    x86, an unchecked `getaddrinfo` PLT entry is redirected to a wrapper that
-   expands filtered IPv4 results into IPv4-mapped IPv6 results in Bionic's
-   inline `sockaddr_storage`; both integrity-checked connect routines stay
+   turns each filtered IPv4 result into an IPv4-mapped IPv6 result (the node
+   is reallocated first, because Bionic sizes each result's inline address to
+   the address family); both integrity-checked connect routines stay
    byte-identical. On ARM64, both connect filters are bypassed while their
    integrity checks read pristine copies.
 6. **`--bootstrap-url`:** rewrites the native `/env_settings` bootstrap URL to
@@ -146,7 +147,7 @@ installed on top of, the original; uninstall the original first.
 
 - `--port` is broken on ARM64: the patcher writes the port, but the client
   ignores it and always connects to 9339.
-- The game occasionally instantly crashes on startup on x86, right after the supercell logo, or during the "loading..." menu. This is fixed by simply restarting the app, sometimes multiple times. The reason for the crash is unknown,but it's probably some kind of rarely activated undefeated security check. No similar startup crash has been observed on ARM64.
+- ARMv7 support
 
 ## Tests
 
