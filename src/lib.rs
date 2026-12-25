@@ -13,6 +13,7 @@ mod apk;
 mod axml;
 mod native;
 pub mod progress;
+mod rename;
 pub mod signing;
 
 use std::io::Read;
@@ -24,6 +25,7 @@ use sha2::{Digest, Sha256};
 
 pub use native::{Abi, Options as NativeOptions, parse_key};
 use progress::Progress;
+pub use rename::AppIdentity;
 use signing::SigningKey;
 
 /// Hay Day version the native edits are verified against.
@@ -38,6 +40,10 @@ pub struct Options {
     pub port: u16,
     /// Native `libg.so` edits; `None` means only the CSV is edited.
     pub native: Option<NativeOptions>,
+    /// New package and app name, so the result installs next to the original
+    /// app; `None` keeps both. `Some(AppIdentity::default())` names the
+    /// supported game version.
+    pub identity: Option<AppIdentity>,
 }
 
 /// The outcome of [`patch`].
@@ -70,6 +76,9 @@ pub fn patch(
     }
     if same_file(input, output) {
         bail!("the output must not overwrite the input APK");
+    }
+    if let Some(identity) = &options.identity {
+        identity.validate()?;
     }
     let partial = sibling(output, "partial");
     let result = patch_via(input, &partial, output, options, key, progress);
@@ -107,8 +116,10 @@ fn patch_via(
         ),
         started.elapsed(),
     );
+    let mut edits = repackaged.edits;
+    edits.extend(repackaged.renames);
     Ok(Report {
-        edits: repackaged.edits,
+        edits,
         min_sdk: repackaged.min_sdk,
         entries: repackaged.entries,
         certificate_sha256: key.certificate_sha256(),

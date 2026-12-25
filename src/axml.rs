@@ -3,24 +3,24 @@
 
 use anyhow::{Context, Result, bail, ensure};
 
-const RES_XML_TYPE: u16 = 0x0003;
-const RES_STRING_POOL_TYPE: u16 = 0x0001;
-const RES_XML_RESOURCE_MAP_TYPE: u16 = 0x0180;
-const RES_XML_START_ELEMENT_TYPE: u16 = 0x0102;
+pub const RES_XML_TYPE: u16 = 0x0003;
+pub const RES_STRING_POOL_TYPE: u16 = 0x0001;
+pub const RES_XML_RESOURCE_MAP_TYPE: u16 = 0x0180;
+pub const RES_XML_START_ELEMENT_TYPE: u16 = 0x0102;
 const RES_XML_END_ELEMENT_TYPE: u16 = 0x0103;
 /// `android:minSdkVersion`.
 const MIN_SDK_VERSION_ATTR: u32 = 0x0101_020c;
-const TYPE_STRING: u8 = 0x03;
+pub const TYPE_STRING: u8 = 0x03;
 const TYPE_INT_DEC: u8 = 0x10;
 const TYPE_INT_HEX: u8 = 0x11;
-const UTF8_FLAG: u32 = 1 << 8;
+pub const UTF8_FLAG: u32 = 1 << 8;
 
-fn u16_at(data: &[u8], at: usize) -> Result<u16> {
+pub fn u16_at(data: &[u8], at: usize) -> Result<u16> {
     let bytes = data.get(at..at + 2).context("truncated binary XML")?;
     Ok(u16::from_le_bytes([bytes[0], bytes[1]]))
 }
 
-fn u32_at(data: &[u8], at: usize) -> Result<u32> {
+pub fn u32_at(data: &[u8], at: usize) -> Result<u32> {
     let bytes = data.get(at..at + 4).context("truncated binary XML")?;
     Ok(u32::from_le_bytes(bytes.try_into().unwrap()))
 }
@@ -108,7 +108,7 @@ fn uses_sdk(chunk: &[u8], header_size: usize, strings: &[String], ids: &[u32]) -
     Ok(1)
 }
 
-fn string_pool(chunk: &[u8]) -> Result<Vec<String>> {
+pub fn string_pool(chunk: &[u8]) -> Result<Vec<String>> {
     let count = u32_at(chunk, 8)? as usize;
     let flags = u32_at(chunk, 16)?;
     let strings_start = u32_at(chunk, 20)? as usize;

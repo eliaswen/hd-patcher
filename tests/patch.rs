@@ -213,6 +213,58 @@ fn verify(apk: &Path) -> bool {
     true
 }
 
+/// Check the package, label and provider authorities with the SDK's `aapt2`,
+/// when it is installed.
+fn verify_renamed(apk: &Path) {
+    let Some(aapt2) = apksigner()
+        .map(|tool| tool.with_file_name(format!("aapt2{}", std::env::consts::EXE_SUFFIX)))
+        .filter(|tool| tool.is_file())
+    else {
+        eprintln!("aapt2 not found; skipping the rename check");
+        return;
+    };
+    let dump = |args: &[&str]| {
+        let out = Command::new(&aapt2)
+            .arg("dump")
+            .args(args)
+            .arg(apk)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "aapt2 dump {args:?} failed");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let identity = hd_patcher::AppIdentity::default();
+    let badging = dump(&["badging"]);
+    assert!(
+        badging.contains(&format!("package: name='{}'", identity.package)),
+        "{badging}"
+    );
+    assert!(
+        badging.contains(&format!(
+            "launchable-activity: name='com.supercell.hayday.GameApp'  label='{}'",
+            identity.label
+        )),
+        "{badging}"
+    );
+    let tree = dump(&["xmltree", "--file", "AndroidManifest.xml"]);
+    let authorities: Vec<&str> = tree
+        .lines()
+        .filter(|l| l.contains(":authorities"))
+        .collect();
+    assert_eq!(authorities.len(), 4, "{authorities:?}");
+    for line in authorities {
+        assert!(
+            line.contains(&format!("=\"{}.", identity.package)),
+            "{line}"
+        );
+    }
+    let resources = dump(&["resources"]);
+    assert!(
+        resources.contains(&format!("Package name={} ", identity.package)),
+        "the resource table kept the old package name"
+    );
+}
+
 fn read_entry(apk: &Path, name: &str) -> Vec<u8> {
     let mut zip = zip::ZipArchive::new(std::fs::File::open(apk).unwrap()).unwrap();
     let mut data = Vec::new();
@@ -236,6 +288,7 @@ fn synthetic_apk_is_signed_for_old_and_new_android() {
             host: "127.0.0.1".into(),
             port: 9339,
             native: None,
+            identity: None,
         };
         let report = hd_patcher::patch(&input, &output, &options, key(), &mut Silent).unwrap();
         assert_eq!(report.min_sdk, min_sdk);
@@ -275,6 +328,7 @@ fn failure_leaves_no_output() {
             allow_local_ranges: false,
             bootstrap_url: None,
         }),
+        identity: None,
     };
     assert!(hd_patcher::patch(&input, &output, &options, key(), &mut Silent).is_err());
     assert!(!output.exists());
@@ -308,10 +362,12 @@ fn real_apks_patch_and_verify() {
                 allow_local_ranges: true,
                 bootstrap_url: Some("http://127.0.0.1:8080".into()),
             }),
+            identity: Some(hd_patcher::AppIdentity::default()),
         };
         let report = hd_patcher::patch(&input, &output, &options, key(), &mut Silent).unwrap();
-        assert_eq!(report.edits.len(), 4, "{:?}", report.edits);
+        assert_eq!(report.edits.len(), 6, "{:?}", report.edits);
         verify(&output);
+        verify_renamed(&output);
         // The patched library is no longer the verified original.
         assert!(!hd_patcher::inspect(&output).unwrap().is_patchable());
         std::fs::remove_dir_all(&dir).unwrap();

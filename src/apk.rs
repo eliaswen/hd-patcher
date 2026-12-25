@@ -13,7 +13,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 use crate::native::{self, Abi};
 use crate::progress::{self, Progress};
 use crate::signing::{SigningKey, v1};
-use crate::{Options, axml};
+use crate::{Options, axml, rename};
 
 /// Data alignment of uncompressed entries, as `zipalign 4`.
 const STORED_ALIGNMENT: u16 = 4;
@@ -22,7 +22,10 @@ const STORED_ALIGNMENT: u16 = 4;
 const LIBRARY_ALIGNMENT: u16 = 16 * 1024;
 
 pub struct Repackaged {
+    /// Applied redirection edits.
     pub edits: Vec<String>,
+    /// Applied package and app name edits.
+    pub renames: Vec<String>,
     pub min_sdk: u32,
     pub entries: usize,
 }
@@ -41,13 +44,19 @@ pub fn repackage(
     let mut zip = ZipArchive::new(std::io::BufReader::new(file))
         .with_context(|| format!("{} is not a valid APK (zip) file", src.display()))?;
 
-    let min_sdk = {
-        let mut manifest = Vec::new();
-        zip.by_name("AndroidManifest.xml")
-            .context("the APK has no AndroidManifest.xml")?
-            .read_to_end(&mut manifest)?;
-        axml::min_sdk_version(&manifest)
-            .context("reading minSdkVersion from AndroidManifest.xml")?
+    let mut manifest = Vec::new();
+    zip.by_name("AndroidManifest.xml")
+        .context("the APK has no AndroidManifest.xml")?
+        .read_to_end(&mut manifest)?;
+    let min_sdk = axml::min_sdk_version(&manifest)
+        .context("reading minSdkVersion from AndroidManifest.xml")?;
+    let renamed = match &options.identity {
+        Some(identity) => {
+            let renamed = rename::manifest(&manifest, identity)
+                .context("renaming the app in AndroidManifest.xml")?;
+            Some((identity, renamed))
+        }
+        None => None,
     };
     let algorithm = v1::DigestAlgorithm::for_min_sdk(min_sdk);
     progress.info(&format!(
@@ -58,6 +67,7 @@ pub fn repackage(
     let mut writer = ZipWriter::new(std::io::BufWriter::new(out));
 
     let mut edits = Vec::new();
+    let mut renames = Vec::new();
     let mut digests = Vec::new();
     let mut total = 0usize;
     let mut patched_native = false;
@@ -90,6 +100,22 @@ pub fn repackage(
                 }
                 None => progress
                     .info("WARN: could not locate ServerURL/Port columns in settings_template.csv"),
+            }
+        }
+
+        if let Some((identity, renamed)) = &renamed {
+            if name == "AndroidManifest.xml" {
+                data.clone_from(&renamed.data);
+                for note in [
+                    format!("package {}->{}", renamed.old_package, identity.package),
+                    format!("app name->{}", identity.label),
+                ] {
+                    progress.info(&format!("edit: {note}"));
+                    renames.push(note);
+                }
+            } else if name == "resources.arsc" {
+                rename::resource_table(&mut data, &renamed.old_package, &identity.package)
+                    .context("renaming the package in resources.arsc")?;
             }
         }
 
@@ -168,6 +194,7 @@ pub fn repackage(
     );
     Ok(Repackaged {
         edits,
+        renames,
         min_sdk,
         entries: total,
     })
@@ -277,6 +304,7 @@ mod tests {
                 allow_local_ranges: false,
                 bootstrap_url: None,
             }),
+            identity: None,
         };
         let key = crate::signing::tests::key();
         repackage(
@@ -330,6 +358,7 @@ mod tests {
             host: "192.168.1.38".into(),
             port: 19339,
             native: None,
+            identity: None,
         };
         let key = crate::signing::tests::key();
         repackage(

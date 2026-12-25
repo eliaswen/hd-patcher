@@ -61,7 +61,11 @@ pattern is ambiguous or missing. Other versions are rejected, not guessed at.
 6. **`--bootstrap-url`:** rewrites the native `/env_settings` bootstrap URL to
    your base URL (`scheme://host[:port]`). The new `host:port` must not be longer
    than the original.
-7. **Aligns and signs**, built in, with no JDK or Android SDK needed:
+7. **`--side-by-side`:** changes the package name to
+   `com.supercell.hayday.v1_43_150` (in the manifest, its provider authorities
+   and the resource table) and the app name to "Hay Day 1.43.150", so the
+   patched app installs next to the original.
+8. **Aligns and signs**, built in, with no JDK or Android SDK needed:
    uncompressed entries are aligned to 4 bytes and native libraries to 16 KiB
    (as `zipalign -P 16`), then the APK gets a v1 (JAR) signature and an APK
    Signature Scheme v2 signature. Like `apksigner`, the v1 digests are SHA-1
@@ -96,7 +100,7 @@ cargo ndk -t arm64-v8a -P 24 build --release
 The crate is also a library, so an app can patch on the device itself:
 
 ```rust
-use hd_patcher::{Options, NativeOptions, signing::SigningKey, progress::Silent};
+use hd_patcher::{AppIdentity, Options, NativeOptions, signing::SigningKey, progress::Silent};
 
 let inspection = hd_patcher::inspect("hayday.apk".as_ref())?;
 assert!(inspection.is_patchable()); // the verified 1.43.150 build 1598
@@ -110,6 +114,9 @@ let options = Options {
         allow_local_ranges: true,
         bootstrap_url: Some("http://127.0.0.1:8080".into()),
     }),
+    // Install next to the original app; `None` keeps its package and app name.
+    // Fill in `AppIdentity { package, label }` to choose your own.
+    identity: Some(AppIdentity::default()),
 };
 hd_patcher::patch("hayday.apk".as_ref(), "patched.apk".as_ref(), &options, &key, &mut Silent)?;
 ```
@@ -136,12 +143,16 @@ hd-patcher \
 | `--server-public-key` | 64 hex characters, your server's X25519 public key. |
 | `--allow-local-ranges` | Allow private-IPv4 servers (needs the key option). |
 | `--bootstrap-url` | Replace the native `/env_settings` base URL (needs the key option). |
+| `--side-by-side` | Change the package and app name so the original app can stay installed. |
 | `--keystore`, `--storepass`, `--alias` | PKCS#12 signing keystore (defaults: `debug.keystore`, `android`, `haydaydebug`), created if absent. Keystores made by `keytool` (PKCS#12, its default since JDK 9) work; convert a legacy JKS one with `keytool -importkeystore -deststoretype pkcs12`. Debug defaults only; use your own key for anything else. |
 
 Without `--server-public-key` only the CSV edit is applied.
 
 The patched app is signed with your key, so it cannot update over, or be
-installed on top of, the original; uninstall the original first.
+installed on top of, the original. Either uninstall the original first, or pass
+`--side-by-side` to install the patched app as a separate one. The separate app
+has its own data: it does not see that of the original, or of a version patched
+without the option.
 
 ## Limitations
 

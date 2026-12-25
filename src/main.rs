@@ -53,6 +53,12 @@ struct Args {
     #[arg(long)]
     bootstrap_url: Option<String>,
 
+    /// Install next to the original app instead of replacing it: changes the
+    /// package name to com.supercell.hayday.v1_43_150 and the app name to
+    /// "Hay Day 1.43.150".
+    #[arg(long)]
+    side_by_side: bool,
+
     /// PKCS#12 keystore to sign with (created with a new RSA key if absent).
     #[arg(long, default_value = "debug.keystore")]
     keystore: PathBuf,
@@ -100,6 +106,7 @@ fn main() -> Result<()> {
         host: args.host.clone(),
         port: args.port,
         native,
+        identity: args.side_by_side.then(hd_patcher::AppIdentity::default),
     };
     hd_patcher::patch(&args.apk, &args.out, &options, &key, &mut console)?;
 
