@@ -3,23 +3,45 @@
 //! - [`key`]: replaces the embedded server public key (all ABIs).
 //! - [`arm64`]: the extra work arm64-v8a needs (integrity-check handling,
 //!   local-range filter bypass, bootstrap URL rewrite).
+//! - [`armv7`]: the same work for armeabi-v7a (Thumb-2 build; four integrity
+//!   tables with two record-address bases; the walks pass natively, no verdict
+//!   edits — see `native::armv7`).
 //! - [`x86`]: x86 local-range resolver wrapper and bootstrap URL rewrite.
+//! - [`regions`]: the delta-form code-range tables the integrity walks read.
 //!
 //! [`patch_library`] is the single entry point used by the APK repackager.
 
 mod arm64;
+mod armv7;
 mod key;
+mod regions;
 mod x86;
 
 use anyhow::Result;
 
 pub use key::parse_key;
 
+/// SHA-256 of the **key-only** ARMv7 patch with the reference server key: the
+/// output of `key::patch(Abi::ArmV7, ..)` alone, with no harden/filter/URL
+/// edits. Guards against an accidental change to the key-swap encoding.
+///
+/// ARMv7 is fully solved (R107): with the correct per-table record-address base
+/// (T1/T2 resolve against `table.va - 12`, T3/T4 against `table.va`) the
+/// integrity walks read the retargeted pristine copies and pass on their own,
+/// so no verdict NOPs are shipped. Device-verified on an A33 (SM-A336B): the
+/// full `harden` + key-swap + filter + URL build completes the entire login
+/// flow (`ClientHello -> ServerHello -> Login -> LoginOk -> PostLoginReady ->
+/// OwnHomeData -> EndClientTurn`) and stays running. See `native::armv7`.
+#[cfg(test)]
+pub(crate) const ARMV7_GOLDEN_KEY_ONLY: &str =
+    "8852deac7c433c98096d1d15d9f9c34b7a338f391b50e5d867ac6e010e3a00ed";
+
 /// CPU architecture of a bundled `libg.so`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Abi {
     X86,
     Arm64,
+    ArmV7,
 }
 
 impl Abi {
@@ -28,6 +50,7 @@ impl Abi {
         match name {
             "lib/x86/libg.so" => Some(Self::X86),
             "lib/arm64-v8a/libg.so" => Some(Self::Arm64),
+            "lib/armeabi-v7a/libg.so" => Some(Self::ArmV7),
             _ => None,
         }
     }
@@ -66,6 +89,7 @@ pub fn patch_library(
     key::patch(abi, data, &options.key)?;
     let extra = match abi {
         Abi::Arm64 => " + C3 decode constant + integrity neutralisation",
+        Abi::ArmV7 => " + integrity-table relocation",
         Abi::X86 => "",
     };
     notes.push(format!(
@@ -78,6 +102,12 @@ pub fn patch_library(
                 arm64::allow_local_ranges(data)?;
                 notes.push(format!(
                     "{name}: bypassed both native private-IPv4 connect filters (0x612448/0x58bc6c)"
+                ));
+            }
+            Abi::ArmV7 => {
+                armv7::allow_local_ranges(data)?;
+                notes.push(format!(
+                    "{name}: bypassed both native private-IPv4 connect filters (0x128700/0x2ffe6a)"
                 ));
             }
             Abi::X86 => {
@@ -98,6 +128,13 @@ pub fn patch_library(
                     "{name}: rewrote the native /env_settings bootstrap URL to {base}"
                 ));
             }
+            Abi::ArmV7 => {
+                armv7::patch_bootstrap_url(data, base)?;
+                notes.push(format!(
+                    "{name}: rewrote the native /env_settings bootstrap URL to {base} \
+                     (plaintext copy in the RX gap; no integrity-region data changed)"
+                ));
+            }
             Abi::Arm64 => {
                 arm64::patch_bootstrap_url(data, base)?;
                 notes.push(format!(
@@ -111,6 +148,14 @@ pub fn patch_library(
 }
 
 // Little-endian helpers shared by the ABI modules.
+
+fn u16_at(data: &[u8], offset: usize) -> u16 {
+    u16::from_le_bytes(data[offset..offset + 2].try_into().unwrap())
+}
+
+fn put_u16(data: &mut [u8], offset: usize, value: u16) {
+    data[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+}
 
 fn u32_at(data: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes(data[offset..offset + 4].try_into().unwrap())

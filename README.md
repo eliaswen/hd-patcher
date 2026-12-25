@@ -27,7 +27,7 @@ complying with your local laws and regulations. See the
 
 ## Supported build
 
-Hay Day **1.43.150, build 1598**, ABIs `x86` and `arm64-v8a`.
+Hay Day **1.43.150, build 1598**, ABIs `x86`, `arm64-v8a` and `armeabi-v7a`.
 
 The native edits are applied only if the SHA-256 of `lib/<abi>/libg.so` matches
 the verified build, and the tool aborts before writing if any expected code
@@ -43,11 +43,11 @@ pattern is ambiguous or missing. Other versions are rejected, not guessed at.
    X25519 server public key in `libg.so`. The key appears three times
    (login encryption, first-response decryption, nonce derivation) as obfuscated
    16-bit immediates; all three copies are located by pattern and replaced.
-4. **ARM64 only, together with the key swap:** the arm64 library verifies its
-   own code regions at login, so the patcher also
-   - fixes up a secondary decode constant derived from the key, and
-   - makes that self-check read pristine copies of the three modified
-     functions, and disables its failure branch.
+4. **ARM64 and ARMv7, together with the key swap:** these libraries verify their
+   own code regions at login, so the patcher also makes that self-check read
+   pristine copies of the modified code. On ARM64 it also fixes up a secondary
+   decode constant derived from the key and disables the failure branch. ARMv7
+   has no verdict edit yet (see Limitations).
 
    This is a modification that defeats the client's own integrity check. See
    the legal note below before distributing or using it.
@@ -56,8 +56,8 @@ pattern is ambiguous or missing. Other versions are rejected, not guessed at.
    turns each filtered IPv4 result into an IPv4-mapped IPv6 result (the node
    is reallocated first, because Bionic sizes each result's inline address to
    the address family); both integrity-checked connect routines stay
-   byte-identical. On ARM64, both connect filters are bypassed while their
-   integrity checks read pristine copies.
+   byte-identical. On ARM64 and ARMv7, both connect filters are bypassed while
+   their integrity checks read pristine copies.
 6. **`--bootstrap-url`:** rewrites the native `/env_settings` bootstrap URL to
    your base URL (`scheme://host[:port]`). The new `host:port` must not be longer
    than the original.
@@ -147,7 +147,9 @@ installed on top of, the original; uninstall the original first.
 
 - `--port` is broken on ARM64: the patcher writes the port, but the client
   ignores it and always connects to 9339.
-- ARMv7 support
+- ARMv7: the verdict-site neutralisation (the integrity check's act-on
+  instruction) is not ported yet, so the self-check's verdict is still acted
+  on. The ARMv7 build is verified only at the byte level, not on a device.
 
 ## Tests
 
@@ -156,8 +158,8 @@ cargo test
 ```
 
 Tests that need real game files are skipped unless you point them at your own
-copies: `HD_ARM64_APK` and `HD_X86_APK` (APKs), `HD_X86_LIBG` and
-`HD_ARM64_LIBG` (extracted `libg.so`). When the Android SDK is installed
+copies: `HD_ARM64_APK`, `HD_X86_APK` and `HD_ARMV7_APK` (APKs), `HD_X86_LIBG`,
+`HD_ARM64_LIBG` and `HD_ARMV7_LIBG` (extracted `libg.so`). When the Android SDK is installed
 (`ANDROID_HOME`, or `~/Android/Sdk`), every APK the tests produce is also
 checked with `apksigner verify`; with a JDK, keystores are cross-checked with
 `keytool`.

@@ -35,6 +35,7 @@
 //! this build expects.
 use anyhow::{bail, ensure, Result};
 
+use super::regions::{retarget, walk};
 use super::{put_u32, put_u64, u32_at, u64_at};
 
 /// RW `PT_LOAD`: file/VA delta of the segment the copies belong to.
@@ -120,73 +121,6 @@ const RANGE_BYPASSES: [RangeBypass; 2] = [
 ];
 /// VA of the RW `PT_LOAD` (`p_vaddr`), used to extend it over appended copies.
 const RW_SEGMENT_VA: u64 = 0xa2_af68;
-
-/// One decoded region-table record.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Record {
-    /// `addr - TABLE_VA`, modulo 2^32 (the walk's delta form).
-    delta: u32,
-    len: u32,
-    x454: u32,
-}
-
-/// Decode the region walk: `delta_i = a_i - a_{i-1} - b_{i-1} - c_{i-1}`,
-/// `len_i = a_i - b_i + b_{i-1}`, `x454_i = c_i - b_i - c_{i-1}` (mod 2^32),
-/// for records 1..=tot terminator (`len == 0`).
-fn walk(records: &[(u32, u32, u32)]) -> Result<(Vec<Record>, usize)> {
-    let (mut pa, mut pb, mut pc) = records[0];
-    let mut out = Vec::with_capacity(records.len());
-    for (index, &(a, b, c)) in records.iter().enumerate().skip(1) {
-        let delta = a.wrapping_sub(pa).wrapping_sub(pb).wrapping_sub(pc);
-        let len = a.wrapping_sub(b).wrapping_add(pb);
-        let x454 = c.wrapping_sub(b).wrapping_sub(pc);
-        out.push(Record { delta, len, x454 });
-        pa = a;
-        pb = b;
-        pc = c;
-        if len == 0 {
-            ensure!(
-                index == records.len() - 1,
-                "region table ends early at record {index}"
-            );
-            return Ok((out, index));
-        }
-    }
-    bail!("region table has no terminator");
-}
-
-/// Retarget record `index` at `new_va`, preserving its length and `x454`, and
-/// propagate the fixup through every following record up to the terminator.
-fn retarget(
-    records: &mut [(u32, u32, u32)],
-    original: &[Record],
-    index: usize,
-    new_va: u64,
-) -> Result<()> {
-    ensure!(index > 0 && index <= original.len(), "record out of range");
-    let target = original[index - 1];
-    let delta = (new_va - TABLE_VA) as u32;
-    let (a_prev, b_prev, c_prev) = records[index - 1];
-    let a_new = a_prev
-        .wrapping_add(b_prev)
-        .wrapping_add(c_prev)
-        .wrapping_add(delta);
-    let b_new = a_new.wrapping_add(b_prev).wrapping_sub(target.len);
-    let c_new = target.x454.wrapping_add(b_new).wrapping_add(c_prev);
-    records[index] = (a_new, b_new, c_new);
-    for j in index + 1..=original.len() {
-        let orig = original[j - 1];
-        let (a_prev, b_prev, c_prev) = records[j - 1];
-        let a = a_prev
-            .wrapping_add(b_prev)
-            .wrapping_add(c_prev)
-            .wrapping_add(orig.delta);
-        let b = a.wrapping_add(b_prev).wrapping_sub(orig.len);
-        let c = orig.x454.wrapping_add(b).wrapping_add(c_prev);
-        records[j] = (a, b, c);
-    }
-    Ok(())
-}
 
 /// Apply the verified ARM64 neutralisation in place.  Must run on the
 /// *pristine* library (the caller has already validated its SHA-256).
@@ -281,7 +215,7 @@ pub fn harden(data: &mut Vec<u8>) -> Result<()> {
     }
     let mut patched = records.clone();
     for &(record, copy_index) in &[(RECORD_C3, 2usize), (RECORD_C2, 1), (RECORD_C1, 0)] {
-        retarget(&mut patched, &original, record, COPIES[copy_index].2)?;
+        retarget(&mut patched, &original, TABLE_VA, record, COPIES[copy_index].2)?;
     }
 
     // --- verify the walk now reports pristine data everywhere -------------
@@ -395,7 +329,7 @@ pub fn allow_local_ranges(data: &mut Vec<u8>) -> Result<()> {
     for &i in &order {
         let target = &RANGE_BYPASSES[i];
         let copy_va = copy_offsets[i] as u64 + RW_DELTA as u64;
-        retarget(&mut patched, &original, target.record, copy_va)?;
+        retarget(&mut patched, &original, TABLE_VA, target.record, copy_va)?;
     }
 
     let (after, term_after) = walk(&patched)?;
@@ -449,10 +383,10 @@ const BOOTSTRAP_VM_TRAP: usize = 0x6a_bff8;
 const BOOTSTRAP_VM_TRAP_PRISTINE: u32 = 0xd63f_0100; // blr x8
 const BOOTSTRAP_VM_SAFE_BRANCH: u32 = 0x1400_0375; // b 0x6acdcc
 const BOOTSTRAP_URL_FILE: usize = 0xb9_b9bc; // VA 0xb9c9bc
-const BOOTSTRAP_URL_PLAIN: &[u8] =
+pub(super) const BOOTSTRAP_URL_PLAIN: &[u8] =
     b"http://gamea.haydaygame.com:8080/env_settings?version=%d.%d.%d&platform=%s&store=%d";
-const BOOTSTRAP_PATH: &str = "/env_settings?version=%d.%d.%d&platform=%s&store=%d";
-const BOOTSTRAP_XOR: [u8; 128] = [
+pub(super) const BOOTSTRAP_PATH: &str = "/env_settings?version=%d.%d.%d&platform=%s&store=%d";
+pub(super) const BOOTSTRAP_XOR: [u8; 128] = [
     0x16, 0xd1, 0x71, 0x92, 0x17, 0x11, 0x1a, 0x27, 0x5d, 0x69, 0xd0, 0xb3, 0x08, 0x48, 0x29, 0xa5,
     0x6a, 0x6f, 0x5b, 0xe8, 0x1e, 0x51, 0x5c, 0x08, 0x68, 0x4a, 0x0d, 0x96, 0x07, 0x0b, 0x71, 0xa5,
     0xae, 0x83, 0x20, 0x66, 0xf4, 0x89, 0x8b, 0x7b, 0x25, 0xd4, 0xd3, 0x3e, 0x78, 0x68, 0x50, 0xac,
@@ -462,6 +396,29 @@ const BOOTSTRAP_XOR: [u8; 128] = [
     0xe7, 0x01, 0x52, 0xb7, 0x82, 0xb6, 0x89, 0x73, 0xa6, 0xf5, 0xa9, 0x74, 0x39, 0x50, 0xb7, 0x59,
     0xcc, 0xdf, 0x77, 0xb7, 0xd1, 0x21, 0xaf, 0x42, 0x68, 0xb4, 0x7f, 0x23, 0x31, 0x98, 0x28, 0x08,
 ];
+
+/// The replacement `/env_settings` URL for a `scheme://host[:port]` base.
+/// Shared by every ABI, so the URL shape and length rule are the same.
+pub(super) fn bootstrap_url(base_url: &str) -> Result<String> {
+    let base = base_url.trim().trim_end_matches('/');
+    let Some((scheme, rest)) = base.split_once("://") else {
+        bail!("--bootstrap-url must be scheme://host[:port]");
+    };
+    ensure!(
+        scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"),
+        "unsupported bootstrap scheme {scheme:?} (use http or https)"
+    );
+    let authority = rest.split('/').next().unwrap_or("");
+    ensure!(!authority.is_empty(), "--bootstrap-url is missing the host");
+    let new_url = format!("{scheme}://{authority}{BOOTSTRAP_PATH}");
+    ensure!(
+        new_url.len() <= BOOTSTRAP_URL_PLAIN.len(),
+        "bootstrap URL is {} bytes but the native string only holds {}",
+        new_url.len(),
+        BOOTSTRAP_URL_PLAIN.len()
+    );
+    Ok(new_url)
+}
 
 /// Rewrite the native `/env_settings` URL on an already hardened ARM64 image.
 /// The appended integrity copy is extracted from `data`, not bundled.
@@ -480,23 +437,7 @@ pub fn patch_bootstrap_url(data: &mut Vec<u8>, base_url: &str) -> Result<()> {
         String::from_utf8_lossy(&plain)
     );
 
-    let base = base_url.trim().trim_end_matches('/');
-    let Some((scheme, rest)) = base.split_once("://") else {
-        bail!("--bootstrap-url must be scheme://host[:port]");
-    };
-    ensure!(
-        scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"),
-        "unsupported bootstrap scheme {scheme:?} (use http or https)"
-    );
-    let authority = rest.split('/').next().unwrap_or("");
-    ensure!(!authority.is_empty(), "--bootstrap-url is missing the host");
-    let new_url = format!("{scheme}://{authority}{BOOTSTRAP_PATH}");
-    ensure!(
-        new_url.len() <= BOOTSTRAP_URL_PLAIN.len(),
-        "bootstrap URL is {} bytes but the native string only holds {}",
-        new_url.len(),
-        BOOTSTRAP_URL_PLAIN.len()
-    );
+    let new_url = bootstrap_url(base_url)?;
 
     // Extract the checked region from the input image before changing its URL.
     let region = data[BOOTSTRAP_REGION..BOOTSTRAP_REGION + BOOTSTRAP_REGION_LEN].to_vec();
@@ -531,7 +472,7 @@ pub fn patch_bootstrap_url(data: &mut Vec<u8>, base_url: &str) -> Result<()> {
         "region record {BOOTSTRAP_RECORD} does not cover the bootstrap string table"
     );
     let mut patched = records.clone();
-    retarget(&mut patched, &original, BOOTSTRAP_RECORD, copy_va)?;
+    retarget(&mut patched, &original, TABLE_VA, BOOTSTRAP_RECORD, copy_va)?;
     let (after, term_after) = walk(&patched)?;
     ensure!(term_after == terminator, "walk length changed");
     for (i, (old, new)) in original.iter().zip(&after).enumerate() {
@@ -607,37 +548,6 @@ mod tests {
             digest,
             "bbbc681a195e2218a21b6673e2833fcc91e917c20b1b2ac4273487bda7467efd"
         );
-    }
-
-    /// The region-table fixup must leave every other record untouched.
-    #[test]
-    fn retarget_preserves_all_other_records() {
-        // Synthetic 5-record table with a terminator.
-        let mut records = vec![(0u32, 1u32, 2u32)];
-        for i in 0..5u32 {
-            // Well-formed chain: a_i = a_{i-1}+b_{i-1}+c_{i-1}+delta.
-            let (a_prev, b_prev, c_prev) = *records.last().unwrap();
-            let len = if i == 4 { 0 } else { 100 + i };
-            let a = a_prev
-                .wrapping_add(b_prev)
-                .wrapping_add(c_prev)
-                .wrapping_add(0x1000);
-            let b = a.wrapping_add(b_prev).wrapping_sub(len);
-            records.push((a, b, 7 * i));
-        }
-        let (original, term) = walk(&records).unwrap();
-        assert_eq!(term, 5);
-        let mut patched = records.clone();
-        retarget(&mut patched, &original, 2, TABLE_VA + 0x9000).unwrap();
-        let (after, _) = walk(&patched).unwrap();
-        assert_eq!(after[1].delta, 0x9000);
-        assert_eq!(after[1].len, original[1].len);
-        assert_eq!(after[1].x454, original[1].x454);
-        for (i, (o, n)) in original.iter().zip(&after).enumerate() {
-            if i != 1 {
-                assert_eq!(o, n, "record {} changed", i + 1);
-            }
-        }
     }
 
     /// The real library: reroute both connect filters to pristine copies.

@@ -31,22 +31,25 @@ struct Args {
     #[arg(long, default_value_t = 9339)]
     port: u16,
 
-    /// Replace the embedded server key (64 hex characters); x86 and arm64-v8a build 1598.
+    /// Replace the embedded server key (64 hex characters); x86, arm64-v8a and armeabi-v7a build 1598.
     #[arg(long)]
     server_public_key: Option<String>,
 
     /// Bypass the native private-IPv4 address filters in both game TCP connect
-    /// paths. On x86 this wraps getaddrinfo; on ARM64 it patches both filters
-    /// while preserving their integrity-check bytes. Requires --server-public-key.
+    /// paths. On x86 this wraps getaddrinfo; on ARM64 and ARMv7 it patches both
+    /// filters while preserving their integrity-check bytes. Requires
+    /// --server-public-key.
     #[arg(long)]
     allow_local_ranges: bool,
 
-    /// x86 and ARM64: rewrite the native `/env_settings` bootstrap URL to this
-    /// base (`scheme://host[:port]`). The path/query and format placeholders are
-    /// preserved; the host:port must not be longer than the original. Requires
+    /// x86, ARM64 and ARMv7: rewrite the native `/env_settings` bootstrap URL to
+    /// this base (`scheme://host[:port]`). The path/query and format placeholders
+    /// are preserved; the host:port must not be longer than the original. Requires
     /// --server-public-key. On ARM64 the checked region is extracted from the
     /// input library, copied and retargeted, and the integrity VM's failure-only
-    /// trap is routed to its safe exit; on x86 the two `lea` refs are redirected.
+    /// trap is routed to its safe exit; on x86 the two `lea` refs are redirected;
+    /// on ARMv7 the URL is written in the library's RX file gap and its loader
+    /// function is retargeted to a pristine copy.
     #[arg(long)]
     bootstrap_url: Option<String>,
 

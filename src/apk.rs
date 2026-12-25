@@ -141,7 +141,7 @@ pub fn repackage(
     progress.entry(count, count, "signing (v1)");
 
     if options.native.is_some() && !patched_native {
-        bail!("APK has no supported (x86 or arm64-v8a) libg.so to patch");
+        bail!("APK has no supported (x86, arm64-v8a or armeabi-v7a) libg.so to patch");
     }
 
     for (name, contents) in v1::signature_files(&digests, algorithm, key, true)? {
@@ -253,6 +253,63 @@ fn parse_csv_row(line: &str) -> Vec<String> {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    /// ARMv7 (`HD_ARMV7_APK`): the patched library is stored, page aligned
+    /// and byte-identical to the ARMv7 golden build for the reference key.
+    #[test]
+    fn armv7_native_library_is_stored_and_patched() {
+        let Some(source) = std::env::var_os("HD_ARMV7_APK").map(PathBuf::from) else {
+            return;
+        };
+        if !source.exists() {
+            return;
+        }
+        let output = std::env::temp_dir().join(format!(
+            "hd-patcher-armv7-golden-{}.apk",
+            std::process::id()
+        ));
+        let key_hex = "da4d59ba1e32c737b13f3b81be5070f894c773e246a0dc6e5149bd090b4aeb32";
+        let options = Options {
+            host: "192.168.1.38".into(),
+            port: 19339,
+            native: Some(crate::NativeOptions {
+                key: crate::parse_key(key_hex).unwrap(),
+                allow_local_ranges: false,
+                bootstrap_url: None,
+            }),
+        };
+        let key = crate::signing::tests::key();
+        repackage(
+            &source,
+            &output,
+            &options,
+            key,
+            &mut crate::progress::Silent,
+        )
+        .unwrap();
+        let file = std::fs::File::open(&output).unwrap();
+        let mut archive = ZipArchive::new(file).unwrap();
+        let (method, offset) = {
+            let entry = archive.by_name("lib/armeabi-v7a/libg.so").unwrap();
+            (entry.compression(), entry.data_start())
+        };
+        let mut patched = Vec::new();
+        archive
+            .by_name("lib/armeabi-v7a/libg.so")
+            .unwrap()
+            .read_to_end(&mut patched)
+            .unwrap();
+        drop(archive);
+        std::fs::remove_file(output).unwrap();
+        assert_eq!(method, CompressionMethod::Stored);
+        assert_eq!(offset.map(|o| o % u64::from(LIBRARY_ALIGNMENT)), Some(0));
+        use sha2::Digest;
+        let digest: String = sha2::Sha256::digest(&patched)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(digest, crate::native::ARMV7_GOLDEN_KEY_ONLY);
+    }
 
     /// Native libraries must remain uncompressed so zipalign can page-align
     /// them for Android's direct native-library loading path.

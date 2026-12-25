@@ -7,7 +7,9 @@
 //! in different instructions:
 //!
 //! - x86: 32-bit immediate operands (`xor r32, imm32` and friends);
-//! - arm64-v8a: `MOVZ Wd, #imm16`.
+//! - arm64-v8a: `MOVZ Wd, #imm16`;
+//! - armeabi-v7a: Thumb-2 `MOVW Rd, #imm16` (T3 encoding, 4 bytes, halfword
+//!   aligned; the whole library is Thumb code).
 //!
 //! Sites are located by pattern: each limb's candidates are collected, then
 //! grouped into address clusters, and exactly three clusters must each hold
@@ -19,7 +21,7 @@ use std::ops::Range;
 use anyhow::{bail, ensure, Result};
 use sha2::{Digest, Sha256};
 
-use super::{arm64, Abi};
+use super::{armv7, arm64, u16_at, Abi};
 
 const ROTATIONS: [u32; 16] = [0, 1, 2, 3, 4, 2, 6, 2, 2, 2, 0, 2, 5, 3, 2, 1];
 /// Encoded limbs of Supercell's original server key.
@@ -41,6 +43,10 @@ impl Abi {
             Self::Arm64 => (
                 "cf8d193c080fc21bb1dbfc97d7bbef8f161a1ce6608c06e4ef616d4e00c6175b",
                 0..0xa1ac5c,
+            ),
+            Self::ArmV7 => (
+                "eef33e5b0fb6b515befba94fe5e630644e6bfeea85f80e84a5506f23877ac632",
+                0..0x61_3340,
             ),
         }
     }
@@ -75,6 +81,11 @@ impl Abi {
                 })
                 .map(|(i, _)| i * 4)
                 .collect(),
+            // Thumb code: instructions start at even offsets.
+            Self::ArmV7 => (0..text.len().saturating_sub(3))
+                .step_by(2)
+                .filter(|&o| movw_imm16(u16_at(text, o), u16_at(text, o + 2)) == Some(value))
+                .collect(),
         }
     }
 
@@ -86,6 +97,16 @@ impl Abi {
                 let patched = (insn & !(0xffff << 5)) | ((value as u32) << 5);
                 data[offset..offset + 4].copy_from_slice(&patched.to_le_bytes());
             }
+            // Only the imm4, i, imm3 and imm8 fields change; Rd and the
+            // opcode bits stay as they are.
+            Self::ArmV7 => {
+                let hw1 = u16_at(data, offset);
+                let hw2 = u16_at(data, offset + 2);
+                let hw1 = (hw1 & !0x040f) | (((value >> 11) & 1) << 10) | (value >> 12);
+                let hw2 = (hw2 & !0x70ff) | (((value >> 8) & 7) << 12) | (value & 0xff);
+                data[offset..offset + 2].copy_from_slice(&hw1.to_le_bytes());
+                data[offset + 2..offset + 4].copy_from_slice(&hw2.to_le_bytes());
+            }
         }
     }
 }
@@ -93,6 +114,16 @@ impl Abi {
 /// `MOVZ Wd, #imm16` with no shift (sf=0, opc=10, hw=00).
 fn is_movz_w(insn: u32) -> bool {
     insn & 0xffe0_0000 == 0x5280_0000
+}
+
+/// The immediate of a Thumb-2 `MOVW Rd, #imm16` (T3), or `None` for any other
+/// halfword pair. Encoding: `hw1 = 0xF240 | i<<10 | imm4`,
+/// `hw2 = imm3<<12 | Rd<<8 | imm8` with bit 15 clear.
+fn movw_imm16(hw1: u16, hw2: u16) -> Option<u16> {
+    if hw1 & 0xFBF0 != 0xF240 || hw2 & 0x8000 != 0 {
+        return None;
+    }
+    Some((hw1 & 0xF) << 12 | ((hw1 >> 10) & 1) << 11 | ((hw2 >> 12) & 7) << 8 | (hw2 & 0xFF))
 }
 
 pub fn parse_key(hex: &str) -> Result<[u8; 32]> {
@@ -186,9 +217,12 @@ pub fn patch(abi: Abi, data: &mut Vec<u8>, key: &[u8; 32]) -> Result<()> {
     }
     let sites = find_sites(abi, data)?;
     let encoded = encode(key);
-    // The arm64 client hashes the three patched regions at login; make the
+    // The arm64 and ARMv7 clients hash the patched regions at login; make the
     // checker read pristine copies instead.  This must see the original bytes,
     // so it runs before any write below.
+    if abi == Abi::ArmV7 {
+        armv7::harden(data)?;
+    }
     if abi == Abi::Arm64 {
         arm64::harden(data)?;
         ensure!(
@@ -205,6 +239,9 @@ pub fn patch(abi: Abi, data: &mut Vec<u8>, key: &[u8; 32]) -> Result<()> {
             abi.write(data, offset, encoded[limb]);
         }
     }
+    // ARMv7 needs no complement constant: its slot 2 is consumed plainly (the
+    // `MOVW #0x3073` feeds `eors` and then a rotate-left-by-2), and no `0xcf8c`
+    // decoy exists in the library (analysis/r94-armv7-key-sites.md, "idx2").
     if abi == Abi::Arm64 {
         abi.write(data, C3_DECODE_CONSTANT, !encoded[2]);
     }
@@ -224,7 +261,7 @@ mod tests {
 
     #[test]
     fn rejects_unsupported_binary_without_writing() {
-        for abi in [Abi::X86, Abi::Arm64] {
+        for abi in [Abi::X86, Abi::Arm64, Abi::ArmV7] {
             let mut data = vec![0x42; 64];
             let before = data.clone();
             assert!(patch(abi, &mut data, &[1; 32]).is_err());
@@ -232,7 +269,68 @@ mod tests {
         }
         assert!(parse_key("bad").is_err());
         assert!(parse_key(&"ff".repeat(32)).is_err());
-        assert_eq!(Abi::from_entry("lib/armeabi-v7a/libg.so"), None);
+        assert_eq!(Abi::from_entry("lib/armeabi-v7a/libg.so"), Some(Abi::ArmV7));
+    }
+
+    /// Synthetic Thumb text: three copies of 16 MOVW instructions plus noise.
+    /// Only the MOVW form is a candidate; MOVT and a MOVW with bit 15 of the
+    /// second halfword set are not.
+    #[test]
+    fn thumb_movw_pattern_finds_and_rewrites_three_copies() {
+        let mut text = vec![0u8; 0x30000];
+        let mut put = |offset: usize, hw1: u16, hw2: u16| {
+            text[offset..offset + 2].copy_from_slice(&hw1.to_le_bytes());
+            text[offset + 2..offset + 4].copy_from_slice(&hw2.to_le_bytes());
+        };
+        // MOVW Rd, #imm16: hw1 = 0xF240 | i<<10 | imm4; hw2 = imm3<<12 | Rd<<8 | imm8.
+        let movw = |value: u16, rd: u16| {
+            let hw1 = 0xF240 | ((value >> 11) & 1) << 10 | (value >> 12);
+            let hw2 = ((value >> 8) & 7) << 12 | rd << 8 | (value & 0xff);
+            (hw1, hw2)
+        };
+        for (copy, base) in [0x1000usize, 0x10000, 0x20000].into_iter().enumerate() {
+            for (limb, value) in ORIGINAL.into_iter().enumerate() {
+                let (hw1, hw2) = movw(value, (copy as u16 + limb as u16) % 13);
+                put(base + limb * 0x40, hw1, hw2);
+            }
+        }
+        // A MOVT carrying a limb value, and a MOVW-shaped pair with bit 15 set.
+        let (hw1, hw2) = movw(ORIGINAL[0], 3);
+        put(0x8000, hw1 | 0x0010, hw2);
+        put(0x8010, hw1, hw2 | 0x8000);
+        let abi = Abi::ArmV7;
+        let mut sites = Vec::new();
+        for (limb, v) in ORIGINAL.into_iter().enumerate() {
+            sites.extend(abi.candidates(&text, v).into_iter().map(|o| (o, limb)));
+        }
+        assert_eq!(sites.len(), 48);
+        let mut data = text.clone();
+        let encoded = encode(&[0x11; 32]);
+        for &(offset, limb) in &sites {
+            abi.write(&mut data, offset, encoded[limb]);
+            let hw1 = u16_at(&data, offset);
+            let hw2 = u16_at(&data, offset + 2);
+            assert_eq!(movw_imm16(hw1, hw2), Some(encoded[limb]));
+            // Rd and the MOVW opcode are preserved.
+            let (old1, old2) = (u16_at(&text, offset), u16_at(&text, offset + 2));
+            assert_eq!(hw1 & 0xFBF0, old1 & 0xFBF0);
+            assert_eq!(hw2 & 0x0F00, old2 & 0x0F00);
+        }
+    }
+
+    /// Every immediate survives a write: only the four MOVW immediate fields
+    /// change, and Rd and the opcode bits are kept.
+    #[test]
+    fn movw_write_round_trips_every_immediate() {
+        for value in 0..=u16::MAX {
+            let mut data = vec![0u8; 4];
+            data[0..2].copy_from_slice(&(0xF240u16 | 0x0400 | 0x000f).to_le_bytes());
+            data[2..4].copy_from_slice(&(0x7000u16 | 0x0500 | 0x00ff).to_le_bytes());
+            Abi::ArmV7.write(&mut data, 0, value);
+            assert_eq!(movw_imm16(u16_at(&data, 0), u16_at(&data, 2)), Some(value));
+            assert_eq!(u16_at(&data, 2) & 0x0f00, 0x0500, "Rd must be kept");
+            assert_eq!(u16_at(&data, 0) & 0xFBF0, 0xF240);
+        }
     }
 
     /// Synthetic arm64 text: three copies of 16 MOVZ instructions plus noise.
@@ -304,6 +402,32 @@ mod tests {
             patch(Abi::Arm64, &mut data, &[0x22; 32]).unwrap();
             assert!(
                 find_sites(Abi::Arm64, &data).is_err(),
+                "original limbs must be gone"
+            );
+        }
+        if let Ok(path) = std::env::var("HD_ARMV7_LIBG") {
+            let mut data = std::fs::read(path).unwrap();
+            let sites = find_sites(Abi::ArmV7, &data).unwrap();
+            // Hand-verified MOVW table (analysis/r94-armv7-key-sites.md).
+            // Copy order is ascending address: clusters A, B, C; limb order 0..15.
+            let expected = [
+                [
+                    0x25f6d6, 0x25f3e2, 0x25f2be, 0x25e808, 0x25f24e, 0x25f8de, 0x25f1d0, 0x25f548,
+                    0x25f086, 0x25ef46, 0x25f790, 0x25eef6, 0x25ee70, 0x25edc0, 0x25ecae, 0x25eafe,
+                ],
+                [
+                    0x2837ba, 0x280866, 0x28349e, 0x2831c2, 0x282eea, 0x282e7c, 0x282e16, 0x280f0a,
+                    0x281130, 0x282b0a, 0x27feac, 0x282a9c, 0x282a3c, 0x28276a, 0x282494, 0x281890,
+                ],
+                [
+                    0x4ba9b2, 0x4ba72a, 0x4b93a2, 0x4bb7ac, 0x4bb5c4, 0x4ba668, 0x4bb706, 0x4b8ef0,
+                    0x4ba404, 0x4ba360, 0x4ba244, 0x4b8f98, 0x4b84a6, 0x4b9fd0, 0x4b82f0, 0x4b818a,
+                ],
+            ];
+            assert_eq!(sites, expected.map(|copy| copy.map(|o| o as usize)));
+            patch(Abi::ArmV7, &mut data, &[0x22; 32]).unwrap();
+            assert!(
+                find_sites(Abi::ArmV7, &data).is_err(),
                 "original limbs must be gone"
             );
         }
