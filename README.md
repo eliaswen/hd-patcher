@@ -169,15 +169,3 @@ checked with `apksigner verify`; with a JDK, keystores are cross-checked with
 This project was almost exclusively written by AI, including code, comments and
 documentation. I reviewed everything, but since some people are uncomfortable
 with AI-written code, I'm pointing it out.
-
-### Details
-
-- Deepseek v4.1 Flash 1017: bulk ASM scanning
-- Kimi 3.1 Pro: more difficult analysis and writing most of the patcher
-- Claude Sonnet 5.5: documentation, review, and some patcher code
-- Human: review, testing, and writing some of this README
-
-All models were run through [Hermes](https://github.com/NousResearch/hermes-agent)
-with access to [REA (Reverse Engineer Anything)](https://github.com/morluto/rea),
-[Ghidra](https://github.com/NationalSecurityAgency/ghidra),
-[Waydroid](https://github.com/waydroid/waydroid), and an ARM64 Android emulator.
