@@ -114,6 +114,7 @@ let options = Options {
         allow_local_ranges: true,
         bootstrap_url: Some("http://127.0.0.1:8080".into()),
         keep_login_on_kick: true,
+        ..Default::default()
     }),
     // Install next to the original app; `None` keeps its package and app name.
     // Fill in `AppIdentity { package, label }` to choose your own.
