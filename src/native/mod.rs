@@ -83,6 +83,7 @@ pub fn patch_library(
     name: &str,
     data: &mut Vec<u8>,
     options: &Options,
+    port: u16,
 ) -> Result<Vec<String>> {
     let mut notes = Vec::new();
 
@@ -143,6 +144,16 @@ pub fn patch_library(
                 ));
             }
         }
+    }
+
+    // The arm64 client ignores the CSV port; rewrite the native port string so
+    // --port takes effect (R113). No-op at the native default (9339).
+    if abi == Abi::Arm64 && port != 9339 {
+        arm64::patch_port(data, port)?;
+        notes.push(format!(
+            "{name}: rewrote the native game port to {port} \
+             (arm64 ignores the CSV port; input-derived region copy + retarget)"
+        ));
     }
     Ok(notes)
 }

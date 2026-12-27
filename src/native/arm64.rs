@@ -122,6 +122,131 @@ const RANGE_BYPASSES: [RangeBypass; 2] = [
 /// VA of the RW `PT_LOAD` (`p_vaddr`), used to extend it over appended copies.
 const RW_SEGMENT_VA: u64 = 0xa2_af68;
 
+// --- native game TCP port (R113) --------------------------------------------
+//
+// The arm64 client ignores the CSV `Port` column (its parser is behind a stub
+// that returns 0) and connects to the port named by an encrypted `.data`
+// string "9339" at VA 0xaaf4ce, assigned by the world constructor 0x3b8878 via
+// two `adrp x1, 0xaaf000 ; add x1, x1, #0x4ce` loads at 0x3b892c and 0x3b898c.
+// To honour `--port`, a plaintext "<port>\0" is appended in the RW segment and
+// both loads are repointed at it. Those two instructions live inside region
+// record 51056 (function 0x3b8878, len 0x1e4), so a pristine copy of the
+// function is appended and the record retargeted first, exactly like
+// `allow_local_ranges`.
+const PORT_CTOR_FUNC: usize = 0x3b_8878;
+const PORT_CTOR_LEN: usize = 0x1e4;
+const PORT_CTOR_RECORD: usize = 51_056;
+/// The two `adrp x1 / add x1, x1, #imm` load sites (both on page 0x3b8000).
+const PORT_LOAD_SITES: [usize; 2] = [0x3b_892c, 0x3b_898c];
+const PORT_ADRP_PRISTINE: u32 = 0xf000_37a1; // adrp x1, 0xaaf000
+const PORT_ADD_PRISTINE: u32 = 0x9113_3821; // add x1, x1, #0x4ce
+/// The native default the client already uses; `--port 9339` needs no edit.
+const NATIVE_DEFAULT_PORT: u16 = 9339;
+
+fn adrp_x1(pc: u64, target: u64) -> u32 {
+    let imm21 = (((target >> 12) as i64 - (pc >> 12) as i64) as u64) & 0x1f_ffff;
+    0x9000_0001 | (((imm21 & 3) as u32) << 29) | ((((imm21 >> 2) & 0x7_ffff) as u32) << 5)
+}
+
+fn add_x1_lo(target: u64) -> u32 {
+    0x9100_0021 | (((target & 0xfff) as u32) << 10)
+}
+
+/// Rewrite the native game TCP port on an already hardened ARM64 image so the
+/// configured `--port` takes effect. A no-op for the native default (9339).
+/// Must run after [`harden`] (its appended copy uses the extended `PT_LOAD`).
+pub fn patch_port(data: &mut Vec<u8>, port: u16) -> Result<()> {
+    if port == NATIVE_DEFAULT_PORT {
+        return Ok(());
+    }
+    ensure!(
+        u64_at(data, PH1_FILESZ) >= SEGMENT_END,
+        "port rewrite requires the hardened ARM64 layout"
+    );
+    for &site in &PORT_LOAD_SITES {
+        ensure!(
+            u32_at(data, site) == PORT_ADRP_PRISTINE
+                && u32_at(data, site + 4) == PORT_ADD_PRISTINE,
+            "unexpected port load instructions at {site:#x}"
+        );
+    }
+
+    // Keep the pristine function bytes (including the two loads to patch), then
+    // append the copy and the plaintext port string at 16-byte aligned offsets.
+    let func = data[PORT_CTOR_FUNC..PORT_CTOR_FUNC + PORT_CTOR_LEN].to_vec();
+    let copy_off = (data.len() + 15) & !15;
+    let str_off = (copy_off + PORT_CTOR_LEN + 15) & !15;
+    let port_str = format!("{port}\0");
+    let final_end = str_off + port_str.len();
+    data.resize(final_end, 0);
+    data[copy_off..copy_off + PORT_CTOR_LEN].copy_from_slice(&func);
+    data[str_off..str_off + port_str.len()].copy_from_slice(port_str.as_bytes());
+    let copy_va = copy_off as u64 + RW_DELTA as u64;
+    let str_va = str_off as u64 + RW_DELTA as u64;
+
+    // Extend the RW segment over the appends so the integrity walk reads them.
+    let segment_size = final_end as u64 + RW_DELTA as u64 - RW_SEGMENT_VA;
+    put_u64(data, PH1_FILESZ, segment_size);
+    put_u64(data, PH1_MEMSZ, segment_size);
+
+    // Retarget the covering record at the pristine function copy.
+    ensure!(
+        TABLE_OFF + TABLE_RECORDS * 12 <= data.len(),
+        "region table out of range"
+    );
+    let records: Vec<(u32, u32, u32)> = (0..TABLE_RECORDS)
+        .map(|i| {
+            let o = TABLE_OFF + i * 12;
+            (u32_at(data, o), u32_at(data, o + 4), u32_at(data, o + 8))
+        })
+        .collect();
+    let (original, terminator) = walk(&records)?;
+    ensure!(
+        terminator == TABLE_RECORDS - 1,
+        "unexpected region table terminator {terminator}"
+    );
+    let orig = original[PORT_CTOR_RECORD - 1];
+    let addr = TABLE_VA as i64 + orig.delta as i32 as i64;
+    ensure!(
+        addr == PORT_CTOR_FUNC as i64 && orig.len as usize == PORT_CTOR_LEN,
+        "region record {PORT_CTOR_RECORD} does not cover the port constructor"
+    );
+    let mut patched = records.clone();
+    retarget(&mut patched, &original, TABLE_VA, PORT_CTOR_RECORD, copy_va)?;
+    let (after, term_after) = walk(&patched)?;
+    ensure!(term_after == terminator, "walk length changed");
+    for (i, (old, new)) in original.iter().zip(&after).enumerate() {
+        let index = i + 1;
+        if index == PORT_CTOR_RECORD {
+            ensure!(
+                TABLE_VA + new.delta as u64 == copy_va,
+                "port record was not retargeted"
+            );
+            ensure!(
+                new.len == old.len && new.x454 == old.x454,
+                "port record length/selector changed"
+            );
+        } else {
+            ensure!(new == old, "record {index} changed unexpectedly");
+        }
+    }
+    for (i, (old, new)) in records.iter().zip(&patched).enumerate() {
+        if old != new {
+            let o = TABLE_OFF + i * 12;
+            put_u32(data, o, new.0);
+            put_u32(data, o + 4, new.1);
+            put_u32(data, o + 8, new.2);
+        }
+    }
+
+    // Only now repoint the loads; the integrity walk still reads the copy.
+    for &site in &PORT_LOAD_SITES {
+        put_u32(data, site, adrp_x1(site as u64, str_va));
+        put_u32(data, site + 4, add_x1_lo(str_va));
+    }
+    Ok(())
+}
+
 /// Apply the verified ARM64 neutralisation in place.  Must run on the
 /// *pristine* library (the caller has already validated its SHA-256).
 pub fn harden(data: &mut Vec<u8>) -> Result<()> {
@@ -651,5 +776,72 @@ mod tests {
         }
         assert_eq!(&plain[..expected.len()], expected.as_bytes());
         assert_eq!(plain[expected.len()], 0);
+    }
+
+    /// The real library: --port appends a plaintext "<port>\0" string and
+    /// repoints both native port loads at it, keeping a pristine copy of the
+    /// constructor and leaving the native default (9339) untouched.
+    #[test]
+    fn port_rewrite_repoints_loads_to_appended_string() {
+        let Ok(path) = std::env::var("HD_ARM64_LIBG") else {
+            return;
+        };
+        let pristine = std::fs::read(&path).unwrap();
+        let mut data = pristine.clone();
+        let key = crate::native::parse_key(
+            "da4d59ba1e32c737b13f3b81be5070f894c773e246a0dc6e5149bd090b4aeb32",
+        )
+        .unwrap();
+        crate::native::key::patch(crate::native::Abi::Arm64, &mut data, &key).unwrap();
+
+        // The loads are pristine before the rewrite.
+        for &site in &PORT_LOAD_SITES {
+            assert_eq!(u32_at(&data, site), PORT_ADRP_PRISTINE);
+            assert_eq!(u32_at(&data, site + 4), PORT_ADD_PRISTINE);
+        }
+        let before_len = data.len();
+        patch_port(&mut data, 9440).unwrap();
+
+        // The appended copy is the pristine constructor; the string is plaintext.
+        let copy_off = (before_len + 15) & !15;
+        assert_eq!(
+            &data[copy_off..copy_off + PORT_CTOR_LEN],
+            &pristine[PORT_CTOR_FUNC..PORT_CTOR_FUNC + PORT_CTOR_LEN],
+            "copy is not the pristine constructor"
+        );
+        let str_off = (copy_off + PORT_CTOR_LEN + 15) & !15;
+        assert_eq!(&data[str_off..str_off + 5], b"9440\0");
+        let str_va = str_off as u64 + RW_DELTA as u64;
+
+        // Both loads now resolve to the appended string's VA.
+        for &site in &PORT_LOAD_SITES {
+            let adrp = u32_at(&data, site);
+            let add = u32_at(&data, site + 4);
+            let imm21 = (((adrp >> 5) & 0x7_ffff) as u64) << 2 | ((adrp >> 29) & 3) as u64;
+            let imm = ((imm21 << 43) as i64) >> 43; // sign-extend 21 bits
+            let page = ((site as u64) & !0xfff).wrapping_add((imm << 12) as u64);
+            let lo = ((add >> 10) & 0xfff) as u64;
+            assert_eq!(page + lo, str_va, "load at {site:#x} not repointed");
+        }
+
+        // Record 51056 is retargeted at the pristine copy.
+        let records: Vec<(u32, u32, u32)> = (0..TABLE_RECORDS)
+            .map(|i| {
+                let o = TABLE_OFF + i * 12;
+                (u32_at(&data, o), u32_at(&data, o + 4), u32_at(&data, o + 8))
+            })
+            .collect();
+        let (after, _) = walk(&records).unwrap();
+        assert_eq!(
+            TABLE_VA + after[PORT_CTOR_RECORD - 1].delta as u64,
+            copy_off as u64 + RW_DELTA as u64
+        );
+
+        // The native default is a no-op.
+        let mut same = pristine.clone();
+        crate::native::key::patch(crate::native::Abi::Arm64, &mut same, &key).unwrap();
+        let len_before = same.len();
+        patch_port(&mut same, 9339).unwrap();
+        assert_eq!(same.len(), len_before, "default port must not touch the image");
     }
 }

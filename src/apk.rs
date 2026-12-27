@@ -122,7 +122,13 @@ pub fn repackage(
         if let Some(native_options) = &options.native {
             if let Some(abi) = Abi::from_entry(&name) {
                 progress.entry(i, count, &format!("patching {name}"));
-                let notes = native::patch_library(abi, &name, &mut data, native_options)?;
+                let notes = native::patch_library(
+                    abi,
+                    &name,
+                    &mut data,
+                    native_options,
+                    options.port,
+                )?;
                 for note in &notes {
                     progress.info(&format!("edit: {note}"));
                 }
