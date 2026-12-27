@@ -91,7 +91,10 @@ pub fn is_libg(name: &str) -> bool {
 }
 
 /// Native edits to apply to every supported `libg.so`.
-#[derive(Debug, Clone)]
+///
+/// Every option is off by default. Always set `key`: its default is all zeros,
+/// which is not a usable server key.
+#[derive(Debug, Clone, Default)]
 pub struct Options {
     /// Replacement server public key (X25519, 32 bytes).
     pub key: [u8; 32],
