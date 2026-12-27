@@ -127,6 +127,7 @@ pub fn repackage(
                     &name,
                     &mut data,
                     native_options,
+                    options.identity.is_some(),
                     options.port,
                 )?;
                 for note in &notes {
@@ -287,8 +288,10 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    /// ARMv7 (`HD_ARMV7_APK`): the patched library is stored, page aligned
-    /// and byte-identical to the ARMv7 golden build for the reference key.
+    /// ARMv7 (`HD_ARMV7_APK`): the patched library is stored, page aligned,
+    /// and actually patched (the original key limbs are gone). The full default
+    /// build is tagged, so it is not byte-equal to the untagged golden; the
+    /// tag-0 golden is pinned by the direct-call test in `native::armv7`.
     #[test]
     fn armv7_native_library_is_stored_and_patched() {
         let Some(source) = std::env::var_os("HD_ARMV7_APK").map(PathBuf::from) else {
@@ -310,6 +313,7 @@ mod tests {
                 allow_local_ranges: false,
                 bootstrap_url: None,
                 keep_login_on_kick: false,
+                disable_tagging: false,
             }),
             identity: None,
         };
@@ -338,12 +342,12 @@ mod tests {
         std::fs::remove_file(output).unwrap();
         assert_eq!(method, CompressionMethod::Stored);
         assert_eq!(offset.map(|o| o % u64::from(LIBRARY_ALIGNMENT)), Some(0));
-        use sha2::Digest;
-        let digest: String = sha2::Sha256::digest(&patched)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        assert_eq!(digest, crate::native::ARMV7_GOLDEN_KEY_ONLY);
+        // The default build is tagged (nonce copy derived), so it is not the
+        // untagged golden; confirm it is a real, hardened key swap instead.
+        assert!(
+            crate::native::find_sites(crate::native::Abi::ArmV7, &patched).is_err(),
+            "the original key limbs must be gone after patching"
+        );
     }
 
     /// Native libraries must remain uncompressed so zipalign can page-align

@@ -765,7 +765,7 @@ mod tests {
             "da4d59ba1e32c737b13f3b81be5070f894c773e246a0dc6e5149bd090b4aeb32",
         )
         .unwrap();
-        crate::native::key::patch(crate::native::Abi::Arm64, &mut data, &key).unwrap();
+        crate::native::key::patch(crate::native::Abi::Arm64, &mut data, &key, 0).unwrap();
         if let Ok(out) = std::env::var("HD_ARM64_DUMP") {
             std::fs::write(out, &data).unwrap();
         }
@@ -794,7 +794,7 @@ mod tests {
             "da4d59ba1e32c737b13f3b81be5070f894c773e246a0dc6e5149bd090b4aeb32",
         )
         .unwrap();
-        crate::native::key::patch(crate::native::Abi::Arm64, &mut data, &key).unwrap();
+        crate::native::key::patch(crate::native::Abi::Arm64, &mut data, &key, 0).unwrap();
         allow_local_ranges(&mut data).unwrap();
 
         // Copies are appended in RANGE_BYPASSES order from the hardened length.
@@ -850,7 +850,7 @@ mod tests {
             "da4d59ba1e32c737b13f3b81be5070f894c773e246a0dc6e5149bd090b4aeb32",
         )
         .unwrap();
-        crate::native::key::patch(crate::native::Abi::Arm64, &mut data, &key).unwrap();
+        crate::native::key::patch(crate::native::Abi::Arm64, &mut data, &key, 0).unwrap();
         allow_local_ranges(&mut data).unwrap();
         let before_len = data.len();
 
@@ -899,7 +899,7 @@ mod tests {
             "da4d59ba1e32c737b13f3b81be5070f894c773e246a0dc6e5149bd090b4aeb32",
         )
         .unwrap();
-        crate::native::key::patch(crate::native::Abi::Arm64, &mut data, &key).unwrap();
+        crate::native::key::patch(crate::native::Abi::Arm64, &mut data, &key, 0).unwrap();
 
         // The loads are pristine before the rewrite.
         for &site in &PORT_LOAD_SITES {
@@ -946,7 +946,7 @@ mod tests {
 
         // The native default is a no-op.
         let mut same = pristine.clone();
-        crate::native::key::patch(crate::native::Abi::Arm64, &mut same, &key).unwrap();
+        crate::native::key::patch(crate::native::Abi::Arm64, &mut same, &key, 0).unwrap();
         let len_before = same.len();
         patch_port(&mut same, 9339).unwrap();
         assert_eq!(same.len(), len_before, "default port must not touch the image");
@@ -965,7 +965,7 @@ mod tests {
             "da4d59ba1e32c737b13f3b81be5070f894c773e246a0dc6e5149bd090b4aeb32",
         )
         .unwrap();
-        crate::native::key::patch(crate::native::Abi::Arm64, &mut data, &key).unwrap();
+        crate::native::key::patch(crate::native::Abi::Arm64, &mut data, &key, 0).unwrap();
         let before_len = data.len();
         assert_eq!(u32_at(&data, KIND9_SITE), KIND9_CBZ_PRISTINE);
         keep_login_on_kick(&mut data).unwrap();

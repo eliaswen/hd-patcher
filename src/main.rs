@@ -91,6 +91,7 @@ fn main() -> Result<()> {
             allow_local_ranges: args.allow_local_ranges,
             bootstrap_url: args.bootstrap_url.clone(),
             keep_login_on_kick: args.keep_login_on_kick,
+            disable_tagging: false,
         }),
         None => {
             if args.allow_local_ranges {

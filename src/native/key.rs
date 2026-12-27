@@ -21,7 +21,7 @@ use std::ops::Range;
 use anyhow::{bail, ensure, Result};
 use sha2::{Digest, Sha256};
 
-use super::{armv7, arm64, u16_at, Abi};
+use super::{armv7, arm64, tag, u16_at, Abi};
 
 const ROTATIONS: [u32; 16] = [0, 1, 2, 3, 4, 2, 6, 2, 2, 2, 0, 2, 5, 3, 2, 1];
 /// Encoded limbs of Supercell's original server key.
@@ -206,7 +206,7 @@ pub fn find_sites(abi: Abi, data: &[u8]) -> Result<[[usize; 16]; 3]> {
 const C3_DECODE_CONSTANT: usize = 0x69_3adc;
 const C3_DECODE_PRISTINE: u32 = 0x5299_f18a; // mov w10, #0xcf8c
 
-pub fn patch(abi: Abi, data: &mut Vec<u8>, key: &[u8; 32]) -> Result<()> {
+pub fn patch(abi: Abi, data: &mut Vec<u8>, key: &[u8; 32], tag: u32) -> Result<()> {
     let (sha, _) = abi.build();
     let digest: String = Sha256::digest(&*data)
         .iter()
@@ -217,6 +217,12 @@ pub fn patch(abi: Abi, data: &mut Vec<u8>, key: &[u8; 32]) -> Result<()> {
     }
     let sites = find_sites(abi, data)?;
     let encoded = encode(key);
+    // The nonce-derivation copy (not the curve copies) carries the tag. With
+    // tag 0, `tagged == key`, so the output is byte-identical to the untagged
+    // key swap. The arm64 C3 decode constant below uses `encoded` (the plain
+    // key), and C3 is a curve copy, so tagging the hash copy leaves it correct.
+    let nonce_idx = abi.nonce_copy();
+    let encoded_nonce = encode(&tag::transform(key, tag));
     // The arm64 and ARMv7 clients hash the patched regions at login; make the
     // checker read pristine copies instead.  This must see the original bytes,
     // so it runs before any write below.
@@ -234,9 +240,14 @@ pub fn patch(abi: Abi, data: &mut Vec<u8>, key: &[u8; 32]) -> Result<()> {
             "unexpected C3 decode constant at {C3_DECODE_CONSTANT:#x}"
         );
     }
-    for copy in sites {
+    for (copy_index, copy) in sites.into_iter().enumerate() {
+        let limbs = if Some(copy_index) == nonce_idx {
+            &encoded_nonce
+        } else {
+            &encoded
+        };
         for (limb, offset) in copy.into_iter().enumerate() {
-            abi.write(data, offset, encoded[limb]);
+            abi.write(data, offset, limbs[limb]);
         }
     }
     // ARMv7 needs no complement constant: its slot 2 is consumed plainly (the
@@ -264,7 +275,7 @@ mod tests {
         for abi in [Abi::X86, Abi::Arm64, Abi::ArmV7] {
             let mut data = vec![0x42; 64];
             let before = data.clone();
-            assert!(patch(abi, &mut data, &[1; 32]).is_err());
+            assert!(patch(abi, &mut data, &[1; 32], 0).is_err());
             assert_eq!(data, before);
         }
         assert!(parse_key("bad").is_err());
@@ -374,6 +385,38 @@ mod tests {
         }
     }
 
+    /// Tagging writes the derived nonce value to the hash copy only; the two
+    /// curve copies keep the plain key. Needs the real x86 library.
+    #[test]
+    fn tagging_writes_derived_value_to_hash_copy_only() {
+        let Some(mut data) = std::env::var_os("HD_X86_LIBG").and_then(|p| std::fs::read(p).ok())
+        else {
+            return;
+        };
+        let abi = Abi::X86;
+        let sites = find_sites(abi, &data).unwrap();
+        let hash_copy = abi.nonce_copy().unwrap();
+        let key = parse_key(ORIGINAL_KEY).unwrap();
+        let tag = tag::compute(abi, true, true, true, true);
+        assert_ne!(tag, 0);
+        patch(abi, &mut data, &key, tag).unwrap();
+
+        let plain = encode(&key);
+        let tagged = encode(&tag::transform(&key, tag));
+        assert_ne!(plain, tagged);
+        for (copy_index, copy) in sites.iter().enumerate() {
+            let expected = if copy_index == hash_copy { &tagged } else { &plain };
+            for (limb, &offset) in copy.iter().enumerate() {
+                // x86 writes the limb as a 32-bit immediate (low 16 bits used).
+                assert_eq!(
+                    u16_at(&data, offset),
+                    expected[limb],
+                    "copy {copy_index} limb {limb}"
+                );
+            }
+        }
+    }
+
     /// Against the real libraries when present (set HD_X86_LIBG / HD_ARM64_LIBG).
     #[test]
     fn real_libraries_match_known_sites() {
@@ -399,7 +442,7 @@ mod tests {
             let mut data = std::fs::read(path).unwrap();
             let sites = find_sites(Abi::Arm64, &data).unwrap();
             assert_eq!(sites.iter().flatten().count(), 48);
-            patch(Abi::Arm64, &mut data, &[0x22; 32]).unwrap();
+            patch(Abi::Arm64, &mut data, &[0x22; 32], 0).unwrap();
             assert!(
                 find_sites(Abi::Arm64, &data).is_err(),
                 "original limbs must be gone"
@@ -425,7 +468,7 @@ mod tests {
                 ],
             ];
             assert_eq!(sites, expected.map(|copy| copy.map(|o| o as usize)));
-            patch(Abi::ArmV7, &mut data, &[0x22; 32]).unwrap();
+            patch(Abi::ArmV7, &mut data, &[0x22; 32], 0).unwrap();
             assert!(
                 find_sites(Abi::ArmV7, &data).is_err(),
                 "original limbs must be gone"

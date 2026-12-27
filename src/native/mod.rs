@@ -15,15 +15,21 @@ mod arm64;
 mod armv7;
 mod key;
 mod regions;
+mod tag;
 mod x86;
 
 use anyhow::Result;
 
 pub use key::parse_key;
+#[cfg(test)]
+pub(crate) use key::find_sites;
 
-/// SHA-256 of the **key-only** ARMv7 patch with the reference server key: the
-/// output of `key::patch(Abi::ArmV7, ..)` alone, with no harden/filter/URL
-/// edits. Guards against an accidental change to the key-swap encoding.
+/// SHA-256 of the **key-only, untagged** ARMv7 patch with the reference
+/// server key: the output of `key::patch(Abi::ArmV7, .., tag = 0)` alone, with
+/// no harden/filter/URL edits and no client tag. Guards against an accidental
+/// change to the key-swap encoding. `patch_library` additionally tags the
+/// nonce copy (see `Abi::nonce_copy`), so a full default build differs from
+/// this; the `armv7.rs` golden test pins this value via a direct tag-0 call.
 ///
 /// ARMv7 is fully solved (R107): with the correct per-table record-address base
 /// (T1/T2 resolve against `table.va - 12`, T3/T4 against `table.va`) the
@@ -60,6 +66,23 @@ impl Abi {
     pub fn verified_sha256(self) -> &'static str {
         self.build().0
     }
+
+    /// Index, among the three embedded key copies sorted by address, of the
+    /// copy that feeds only nonce derivation (not the X25519 curve). Tagging
+    /// writes the derived value there; `None` means the copy is not confirmed
+    /// for this ABI and the build is left untagged.
+    ///
+    /// x86: copies are [recv, hash, send] by address, so the hash copy is 1.
+    /// arm64: clusters are [C1 encrypt, C2 hash, C3 decrypt] by address, so 1.
+    /// armv7: clusters are [A hash, B, C] by address, so 0 (R113: A alone owns
+    /// the nonce global and BLAKE2b path; B and C are the curve copies).
+    fn nonce_copy(self) -> Option<usize> {
+        match self {
+            Self::X86 => Some(1),
+            Self::Arm64 => Some(1),
+            Self::ArmV7 => Some(0),
+        }
+    }
 }
 
 /// True for any `lib/<abi>/libg.so` entry, supported ABI or not.
@@ -78,6 +101,8 @@ pub struct Options {
     /// Keep the saved login when the server kicks with a kind-9/14 StatusNotice
     /// (all ABIs; on ARM the covering integrity region is copied + retargeted).
     pub keep_login_on_kick: bool,
+    #[doc(hidden)]
+    pub disable_tagging: bool,
 }
 
 /// Patch one library in place and return a human-readable note per edit.
@@ -86,11 +111,26 @@ pub fn patch_library(
     name: &str,
     data: &mut Vec<u8>,
     options: &Options,
+    side_by_side: bool,
     port: u16,
 ) -> Result<Vec<String>> {
     let mut notes = Vec::new();
 
-    key::patch(abi, data, &options.key)?;
+    // Tag the nonce-derivation key copy so a tag-aware server can recover which
+    // patch produced this client. ABIs whose hash copy is not yet confirmed
+    // (see `Abi::nonce_copy`) stay untagged (tag 0 = the plain key).
+    let tag = if !options.disable_tagging && abi.nonce_copy().is_some() {
+        tag::compute(
+            abi,
+            options.allow_local_ranges,
+            options.bootstrap_url.is_some(),
+            side_by_side,
+            options.keep_login_on_kick,
+        )
+    } else {
+        0
+    };
+    key::patch(abi, data, &options.key, tag)?;
     let extra = match abi {
         Abi::Arm64 => " + C3 decode constant + integrity neutralisation",
         Abi::ArmV7 => " + integrity-table relocation",

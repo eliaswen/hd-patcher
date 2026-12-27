@@ -651,7 +651,7 @@ mod tests {
             return;
         };
         let key = parse_key(REFERENCE_KEY).unwrap();
-        key::patch(Abi::ArmV7, &mut data, &key).unwrap();
+        key::patch(Abi::ArmV7, &mut data, &key, 0).unwrap();
         assert_eq!(sha256_hex(&data), crate::native::ARMV7_GOLDEN_KEY_ONLY);
     }
 
@@ -743,7 +743,7 @@ mod tests {
         };
         let mut data = pristine.clone();
         let key = parse_key(REFERENCE_KEY).unwrap();
-        key::patch(Abi::ArmV7, &mut data, &key).unwrap();
+        key::patch(Abi::ArmV7, &mut data, &key, 0).unwrap();
         allow_local_ranges(&mut data).unwrap();
         for bypass in &RANGE_BYPASSES {
             assert_eq!(u16_at(&data, bypass.filter), bypass.bypass);
@@ -773,7 +773,7 @@ mod tests {
         };
         let mut data = pristine.clone();
         let key = parse_key(REFERENCE_KEY).unwrap();
-        key::patch(Abi::ArmV7, &mut data, &key).unwrap();
+        key::patch(Abi::ArmV7, &mut data, &key, 0).unwrap();
         allow_local_ranges(&mut data).unwrap();
         patch_bootstrap_url(&mut data, "http://192.168.1.38:8081").unwrap();
 
@@ -810,7 +810,7 @@ mod tests {
         };
         let mut data = pristine.clone();
         let key = parse_key(REFERENCE_KEY).unwrap();
-        key::patch(Abi::ArmV7, &mut data, &key).unwrap();
+        key::patch(Abi::ArmV7, &mut data, &key, 0).unwrap();
         assert_eq!(u16_at(&data, KIND9_SITE), KIND9_BEQ_PRISTINE);
         let before_len = data.len();
         keep_login_on_kick(&mut data).unwrap();
