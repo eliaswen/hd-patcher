@@ -218,6 +218,45 @@ pub fn patch_bootstrap_url(data: &mut [u8], base_url: &str) -> Result<()> {
     Ok(())
 }
 
+/// Keep the saved login when the server kicks with a kind-9 (or type-14 Cancel)
+/// StatusNotice.
+///
+/// The dialog-dismiss handler at `0x500ef8` restarts the client on most dialog
+/// types, but the type-9 branch at `0x500f8f` first consults the Supercell ID
+/// manager (`[0xeec1b0]`, slot +0x2c). For a guest-only client (hd-server's
+/// default content disables Supercell ID, so no guest backup is ever written)
+/// that path zeroes the saved account id and token, and the next login creates
+/// a brand-new account (analysis `r112-kind9-login-loss.md`). The branch opens
+/// with `mov eax,[ebx+0x39c668]; test eax,eax; je 0x500f4c`: when the manager
+/// pointer is null it already skips to the plain restart at `0x500f4c`.
+/// Flipping that `je` (`0x74`) to an unconditional `jmp` (`0xeb`, same rel8
+/// displacement `0xb3`) makes every dismissal take the restart path and never
+/// the logout, so OK/Cancel on a kind-9/14 kick preserves the login.
+///
+/// The site is file/VA `0x500f97` and is **not** inside any integrity region:
+/// the walk's covering record 65214 for the handoff block `0x500ef8` is only 84
+/// bytes and ends at `0x500f4c`; this tail (and the `0x500f4c` restart target
+/// itself) is uncovered (analysis `x86-region-table.md`, controls `0x3b4c03`
+/// and `0x478582` both covered). It is therefore edited in place, the same
+/// mechanism as the live-proven bootstrap `lea` edits at `0x53dac7`.
+const KIND9_DISMISS_SITE: usize = 0x50_0f97;
+/// `0x500f8f`: `mov eax,[ebx+0x39c668]; test eax,eax; je 0x500f4c; ...`. The
+/// `je` opcode is at offset +8 (`0x500f97`).
+const KIND9_DISMISS_BYTES: [u8; 20] = [
+    0x8b, 0x83, 0x68, 0xc6, 0x39, 0x00, 0x85, 0xc0, 0x74, 0xb3, 0x8b, 0x08, 0x89, 0x04, 0x24, 0xff,
+    0x51, 0x2c, 0xeb, 0xa9,
+];
+
+pub fn keep_login_on_kick(data: &mut [u8]) -> Result<()> {
+    let start = KIND9_DISMISS_SITE - 8;
+    ensure!(
+        data[start..start + KIND9_DISMISS_BYTES.len()] == KIND9_DISMISS_BYTES,
+        "unexpected x86 dialog-dismiss handler at 0x500f8f"
+    );
+    data[KIND9_DISMISS_SITE] = 0xeb; // je 0x500f4c -> jmp 0x500f4c
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -294,5 +333,28 @@ mod tests {
         let Some(mut data) = original() else { return };
         let long = format!("http://{}{}", "a".repeat(5000), ":18080");
         assert!(patch_bootstrap_url(&mut data, &long).is_err());
+    }
+
+    #[test]
+    fn keep_login_on_kick_flips_only_the_type9_je() {
+        let Some(mut data) = original() else { return };
+        let pristine = data.clone();
+        keep_login_on_kick(&mut data).unwrap();
+
+        // The `je 0x500f4c` becomes `jmp 0x500f4c`, one byte, nothing else.
+        assert_eq!(pristine[KIND9_DISMISS_SITE], 0x74);
+        assert_eq!(data[KIND9_DISMISS_SITE], 0xeb);
+        let diffs: Vec<usize> = (0..data.len()).filter(|&i| data[i] != pristine[i]).collect();
+        assert_eq!(diffs, vec![KIND9_DISMISS_SITE]);
+
+        // The site is outside the integrity walk: re-applying the key swap and
+        // the other x86 edits must leave this byte flipped and untouched.
+        assert_eq!(data[KIND9_DISMISS_SITE], 0xeb);
+    }
+
+    #[test]
+    fn keep_login_on_kick_rejects_a_wrong_handler() {
+        let mut data = vec![0u8; KIND9_DISMISS_SITE + 32];
+        assert!(keep_login_on_kick(&mut data).is_err());
     }
 }

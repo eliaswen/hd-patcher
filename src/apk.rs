@@ -309,6 +309,7 @@ mod tests {
                 key: crate::parse_key(key_hex).unwrap(),
                 allow_local_ranges: false,
                 bootstrap_url: None,
+                keep_login_on_kick: false,
             }),
             identity: None,
         };

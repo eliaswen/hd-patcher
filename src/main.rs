@@ -53,6 +53,14 @@ struct Args {
     #[arg(long)]
     bootstrap_url: Option<String>,
 
+    /// Keep the saved login when the server kicks the client with a kind-9/14
+    /// StatusNotice: flips the type-9 dialog-dismiss branch so OK/Cancel
+    /// restarts without clearing the account id and token. Supported on x86,
+    /// arm64-v8a and armeabi-v7a (on ARM the covering integrity region is
+    /// copied and retargeted first). Requires --server-public-key.
+    #[arg(long)]
+    keep_login_on_kick: bool,
+
     /// Install next to the original app instead of replacing it: changes the
     /// package name to com.supercell.hayday.v1_43_150 and the app name to
     /// "Hay Day 1.43.150".
@@ -82,6 +90,7 @@ fn main() -> Result<()> {
             key: hd_patcher::parse_key(hex)?,
             allow_local_ranges: args.allow_local_ranges,
             bootstrap_url: args.bootstrap_url.clone(),
+            keep_login_on_kick: args.keep_login_on_kick,
         }),
         None => {
             if args.allow_local_ranges {
@@ -89,6 +98,9 @@ fn main() -> Result<()> {
             }
             if args.bootstrap_url.is_some() {
                 bail!("--bootstrap-url requires --server-public-key");
+            }
+            if args.keep_login_on_kick {
+                bail!("--keep-login-on-kick requires --server-public-key");
             }
             None
         }

@@ -75,6 +75,9 @@ pub struct Options {
     pub allow_local_ranges: bool,
     /// Replacement base (`scheme://host[:port]`) for the native bootstrap URL.
     pub bootstrap_url: Option<String>,
+    /// Keep the saved login when the server kicks with a kind-9/14 StatusNotice
+    /// (all ABIs; on ARM the covering integrity region is copied + retargeted).
+    pub keep_login_on_kick: bool,
 }
 
 /// Patch one library in place and return a human-readable note per edit.
@@ -141,6 +144,32 @@ pub fn patch_library(
                 notes.push(format!(
                     "{name}: rewrote the native /env_settings bootstrap URL to {base} \
                      (input-derived region copy + checker safe exit; no bundled runtime data)"
+                ));
+            }
+        }
+    }
+
+    if options.keep_login_on_kick {
+        match abi {
+            Abi::X86 => {
+                x86::keep_login_on_kick(data)?;
+                notes.push(format!(
+                    "{name}: kept the saved login on a kind-9/14 kick \
+                     (flipped the type-9 dismiss je at 0x500f97; not integrity-checked)"
+                ));
+            }
+            Abi::Arm64 => {
+                arm64::keep_login_on_kick(data)?;
+                notes.push(format!(
+                    "{name}: kept the saved login on a kind-9/14 kick (retargeted the \
+                     dismiss-handler region and flipped the type-9 branch at 0x61cae0)"
+                ));
+            }
+            Abi::ArmV7 => {
+                armv7::keep_login_on_kick(data)?;
+                notes.push(format!(
+                    "{name}: kept the saved login on a kind-9/14 kick (retargeted the \
+                     dismiss-handler region and flipped the type-9 branch at 0xe6b78)"
                 ));
             }
         }

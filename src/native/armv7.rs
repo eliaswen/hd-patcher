@@ -502,6 +502,54 @@ pub fn allow_local_ranges(data: &mut Vec<u8>) -> Result<()> {
     Ok(())
 }
 
+// --- keep the saved login on a kind-9/14 kick (R114) ------------------------
+//
+// The native dialog-dismiss handler `0xe6b00` dispatches by dialog type via a
+// `tbb` at `0xe6b28` (table at `0xe6b2c`). The type-9 arm (and type-14 button
+// 1) at `0xe6b70` calls the Supercell ID manager logout (`vt+0x2c` ->
+// `0x22acbc` -> `0x1e5850`; with no stored guest pass `0x1042ac` zeroes the id
+// and token and `0x31f020` saves them through the `higher`/`lower`/`passToken`
+// keys) before restarting. The plain-restart arm is `0xe6b40`. At `0xe6b78` a
+// `beq 0xe6b40` already takes the restart arm when the manager pointer is null;
+// forcing the unconditional `b 0xe6b40` makes every dismissal restart and never
+// log out, so a guest client keeps its login on a kind-9/14 kick.
+//
+// `0xe6b78` is INSIDE integrity records T1 19453 and T2 63877 (region
+// `0xe6b00`, len `0xa0`), so like [`allow_local_ranges`] a pristine copy is
+// appended, both covering records are retargeted, and only then is the 16-bit
+// branch flipped (analysis `r114-armv7-kind9-site.md`; coverage lead-verified).
+const KIND9_SPAN: Span = Span {
+    source: 0xe_6b00,
+    len: 0xa0,
+    records: [19_453, 63_877, 0, 0],
+};
+const KIND9_SITE: usize = 0xe_6b78;
+const KIND9_BEQ_PRISTINE: u16 = 0xd0e2; // beq 0xe6b40  (bytes e2 d0, little-endian)
+const KIND9_B_RESTART: u16 = 0xe7e2; // b 0xe6b40    (bytes e2 e7; only 0xe6b79 d0->e7)
+
+/// Keep the saved login when the server kicks with a kind-9/14 StatusNotice.
+/// Must run after [`harden`] (the appended copy uses the extended `PT_LOAD`).
+pub fn keep_login_on_kick(data: &mut Vec<u8>) -> Result<()> {
+    ensure!(
+        rw_ends_at_eof(data),
+        "kind-9 login fix requires the hardened ARMv7 layout"
+    );
+    ensure!(
+        u16_at(data, KIND9_SITE) == KIND9_BEQ_PRISTINE,
+        "unexpected ARMv7 dialog-dismiss branch at {KIND9_SITE:#x}"
+    );
+
+    let copy = data[KIND9_SPAN.source..KIND9_SPAN.source + KIND9_SPAN.len].to_vec();
+    let copy_off = place(data, &copy);
+    extend_rw(data);
+
+    retarget_records(data, &[(KIND9_SPAN, copy_off as u64 + RW_DELTA as u64)])?;
+
+    // Only now flip the live branch; every integrity read still sees the copy.
+    put_u16(data, KIND9_SITE, KIND9_B_RESTART);
+    Ok(())
+}
+
 /// Rewrite the native `/env_settings` URL on an already hardened ARMv7 image.
 pub fn patch_bootstrap_url(data: &mut Vec<u8>, base_url: &str) -> Result<()> {
     ensure!(
@@ -750,5 +798,46 @@ mod tests {
             &data[copy..copy + URL_FUNC.len],
             &pristine[URL_FUNC.source..URL_FUNC.source + URL_FUNC.len]
         );
+    }
+
+    /// Key write + kind-9 login fix on the real library: the 16-bit branch is
+    /// now unconditional, and the covering region's copy in both T1 and T2 is
+    /// byte-identical to the pristine dismiss handler (keeping the `beq`).
+    #[test]
+    fn keep_login_on_kick_retargets_dismiss_region() {
+        let Some(pristine) = real_library() else {
+            return;
+        };
+        let mut data = pristine.clone();
+        let key = parse_key(REFERENCE_KEY).unwrap();
+        key::patch(Abi::ArmV7, &mut data, &key).unwrap();
+        assert_eq!(u16_at(&data, KIND9_SITE), KIND9_BEQ_PRISTINE);
+        let before_len = data.len();
+        keep_login_on_kick(&mut data).unwrap();
+
+        // One appended copy, byte-identical to the pristine covering region.
+        let copy_off = align16(before_len);
+        assert_eq!(data.len(), copy_off + KIND9_SPAN.len);
+        assert_eq!(
+            &data[copy_off..copy_off + KIND9_SPAN.len],
+            &pristine[KIND9_SPAN.source..KIND9_SPAN.source + KIND9_SPAN.len],
+            "copy is not the pristine dismiss region"
+        );
+        assert!(rw_ends_at_eof(&data));
+        // The live branch is unconditional; the copy keeps the pristine beq.
+        assert_eq!(u16_at(&data, KIND9_SITE), KIND9_B_RESTART);
+        assert_eq!(
+            u16_at(&data, copy_off + (KIND9_SITE - KIND9_SPAN.source)),
+            KIND9_BEQ_PRISTINE
+        );
+
+        // Both covering records (T1, T2) point at the copy, extent preserved.
+        for which in 0..2 {
+            let index = KIND9_SPAN.records[which];
+            let (after, _) = decode(&data, which);
+            let copy = copy_va_of(which, after[index - 1].delta) as usize - RW_DELTA;
+            assert_eq!(copy, copy_off, "table {which} record not retargeted to the copy");
+            assert_eq!(after[index - 1].len as usize, KIND9_SPAN.len);
+        }
     }
 }

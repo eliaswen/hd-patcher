@@ -247,6 +247,113 @@ pub fn patch_port(data: &mut Vec<u8>, port: u16) -> Result<()> {
     Ok(())
 }
 
+// --- keep the saved login on a kind-9/14 kick (R114) ------------------------
+//
+// The native dialog-dismiss handler `0x61ca30` dispatches by dialog type via a
+// jump table at `0x86b974`. The type-9 arm (and type-14 button 1) at `0x61cad8`
+// first calls the Supercell ID manager logout (manager slot +0x58 -> `0x18f31c`
+// -> `0x2e9464`; with no stored guest pass `0x3c9008` zeroes the account id and
+// token and `0x304c60` saves them through the `higher`/`lower`/`passToken`
+// keys), then restarts. The plain-restart arm is `0x61ca88`. At `0x61cae0` a
+// `cbz x0, 0x61ca88` already takes the restart path when the manager pointer is
+// null; forcing it to an unconditional `b 0x61ca88` makes every dismissal
+// restart and never log out, so a guest client keeps its login on a kind-9/14
+// kick.
+//
+// Unlike x86's uncovered site, `0x61cae0` is INSIDE integrity region record
+// 23350 (function `0x61ca30`, len `0xf0`), so a bare in-place edit would be
+// detected by the walk. Exactly like [`patch_port`]/[`allow_local_ranges`], a
+// pristine copy of the covering region is appended, record 23350 is retargeted
+// at it, and only then is the branch flipped (analysis
+// `r114-arm64-kind9-site.md`; coverage lead-verified against the region table).
+const KIND9_REGION: usize = 0x61_ca30;
+const KIND9_REGION_LEN: usize = 0xf0;
+const KIND9_RECORD: usize = 23_350;
+const KIND9_SITE: usize = 0x61_cae0;
+const KIND9_CBZ_PRISTINE: u32 = 0xb4ff_fd40; // cbz x0, 0x61ca88
+const KIND9_B_RESTART: u32 = 0x17ff_ffea; // b 0x61ca88
+
+/// Keep the saved login when the server kicks with a kind-9/14 StatusNotice.
+/// Must run after [`harden`] (its appended copy uses the extended `PT_LOAD`).
+pub fn keep_login_on_kick(data: &mut Vec<u8>) -> Result<()> {
+    ensure!(
+        u64_at(data, PH1_FILESZ) >= SEGMENT_END,
+        "kind-9 login fix requires the hardened ARM64 layout"
+    );
+    ensure!(
+        u32_at(data, KIND9_SITE) == KIND9_CBZ_PRISTINE,
+        "unexpected ARM64 dialog-dismiss branch at {KIND9_SITE:#x}"
+    );
+
+    // Keep the pristine covering-region bytes (incl. the branch to flip), then
+    // append the copy at a 16-byte aligned offset past the existing appends.
+    let region = data[KIND9_REGION..KIND9_REGION + KIND9_REGION_LEN].to_vec();
+    let copy_off = (data.len() + 15) & !15;
+    let final_end = copy_off + KIND9_REGION_LEN;
+    data.resize(final_end, 0);
+    data[copy_off..final_end].copy_from_slice(&region);
+    let copy_va = copy_off as u64 + RW_DELTA as u64;
+
+    // Extend the RW segment over the append so the integrity walk reads it.
+    let segment_size = final_end as u64 + RW_DELTA as u64 - RW_SEGMENT_VA;
+    put_u64(data, PH1_FILESZ, segment_size);
+    put_u64(data, PH1_MEMSZ, segment_size);
+
+    // Retarget the covering record at the pristine copy.
+    ensure!(
+        TABLE_OFF + TABLE_RECORDS * 12 <= data.len(),
+        "region table out of range"
+    );
+    let records: Vec<(u32, u32, u32)> = (0..TABLE_RECORDS)
+        .map(|i| {
+            let o = TABLE_OFF + i * 12;
+            (u32_at(data, o), u32_at(data, o + 4), u32_at(data, o + 8))
+        })
+        .collect();
+    let (original, terminator) = walk(&records)?;
+    ensure!(
+        terminator == TABLE_RECORDS - 1,
+        "unexpected region table terminator {terminator}"
+    );
+    let orig = original[KIND9_RECORD - 1];
+    let addr = TABLE_VA as i64 + orig.delta as i32 as i64;
+    ensure!(
+        addr == KIND9_REGION as i64 && orig.len as usize == KIND9_REGION_LEN,
+        "region record {KIND9_RECORD} does not cover the dismiss handler"
+    );
+    let mut patched = records.clone();
+    retarget(&mut patched, &original, TABLE_VA, KIND9_RECORD, copy_va)?;
+    let (after, term_after) = walk(&patched)?;
+    ensure!(term_after == terminator, "walk length changed");
+    for (i, (old, new)) in original.iter().zip(&after).enumerate() {
+        let index = i + 1;
+        if index == KIND9_RECORD {
+            ensure!(
+                TABLE_VA + new.delta as u64 == copy_va,
+                "kind-9 record was not retargeted"
+            );
+            ensure!(
+                new.len == old.len && new.x454 == old.x454,
+                "kind-9 record length/selector changed"
+            );
+        } else {
+            ensure!(new == old, "record {index} changed unexpectedly");
+        }
+    }
+    for (i, (old, new)) in records.iter().zip(&patched).enumerate() {
+        if old != new {
+            let o = TABLE_OFF + i * 12;
+            put_u32(data, o, new.0);
+            put_u32(data, o + 4, new.1);
+            put_u32(data, o + 8, new.2);
+        }
+    }
+
+    // Only now flip the live branch; every integrity read still sees the copy.
+    put_u32(data, KIND9_SITE, KIND9_B_RESTART);
+    Ok(())
+}
+
 /// Apply the verified ARM64 neutralisation in place.  Must run on the
 /// *pristine* library (the caller has already validated its SHA-256).
 pub fn harden(data: &mut Vec<u8>) -> Result<()> {
@@ -843,5 +950,51 @@ mod tests {
         let len_before = same.len();
         patch_port(&mut same, 9339).unwrap();
         assert_eq!(same.len(), len_before, "default port must not touch the image");
+    }
+
+    /// The real library: the kind-9 login fix appends a pristine copy of the
+    /// dismiss-handler region, retargets its record, and flips only the branch.
+    #[test]
+    fn keep_login_on_kick_retargets_dismiss_region() {
+        let Ok(path) = std::env::var("HD_ARM64_LIBG") else {
+            return;
+        };
+        let pristine = std::fs::read(&path).unwrap();
+        let mut data = pristine.clone();
+        let key = crate::native::parse_key(
+            "da4d59ba1e32c737b13f3b81be5070f894c773e246a0dc6e5149bd090b4aeb32",
+        )
+        .unwrap();
+        crate::native::key::patch(crate::native::Abi::Arm64, &mut data, &key).unwrap();
+        let before_len = data.len();
+        assert_eq!(u32_at(&data, KIND9_SITE), KIND9_CBZ_PRISTINE);
+        keep_login_on_kick(&mut data).unwrap();
+
+        // One appended copy, byte-identical to the pristine covering region.
+        let copy_off = (before_len + 15) & !15;
+        assert_eq!(data.len(), copy_off + KIND9_REGION_LEN);
+        assert_eq!(
+            &data[copy_off..copy_off + KIND9_REGION_LEN],
+            &pristine[KIND9_REGION..KIND9_REGION + KIND9_REGION_LEN],
+            "copy is not the pristine dismiss region"
+        );
+        // The live branch is now unconditional; the copy keeps the pristine cbz.
+        assert_eq!(u32_at(&data, KIND9_SITE), KIND9_B_RESTART);
+        let site_in_copy = copy_off + (KIND9_SITE - KIND9_REGION);
+        assert_eq!(u32_at(&data, site_in_copy), KIND9_CBZ_PRISTINE);
+
+        // Record 23350 now points at the copy, length/selector unchanged.
+        let records: Vec<(u32, u32, u32)> = (0..TABLE_RECORDS)
+            .map(|i| {
+                let o = TABLE_OFF + i * 12;
+                (u32_at(&data, o), u32_at(&data, o + 4), u32_at(&data, o + 8))
+            })
+            .collect();
+        let (after, _) = walk(&records).unwrap();
+        assert_eq!(
+            TABLE_VA + after[KIND9_RECORD - 1].delta as u64,
+            copy_off as u64 + RW_DELTA as u64
+        );
+        assert_eq!(after[KIND9_RECORD - 1].len as usize, KIND9_REGION_LEN);
     }
 }

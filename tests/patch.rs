@@ -327,6 +327,7 @@ fn failure_leaves_no_output() {
             key: [0x11; 32],
             allow_local_ranges: false,
             bootstrap_url: None,
+            keep_login_on_kick: false,
         }),
         identity: None,
     };
@@ -361,6 +362,7 @@ fn real_apks_patch_and_verify() {
                 key: [0x11; 32],
                 allow_local_ranges: true,
                 bootstrap_url: Some("http://127.0.0.1:8080".into()),
+                keep_login_on_kick: false,
             }),
             identity: Some(hd_patcher::AppIdentity::default()),
         };
