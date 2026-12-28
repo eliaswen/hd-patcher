@@ -11,7 +11,7 @@ clap = { version = "4.6.10", features = ["derive"] }
 zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
 sha2 = "0.11.3"
 rsa = { version = "0.10", features = ["pkcs1v15"] }
-p12-keystore = "0.4.3"
+p12-keystore = "0.4.4"
 sha1 = "0.11"
 base64 = "0.23.1"
 getrandom = { version = "0.4", features = ["sys_rng"] }
