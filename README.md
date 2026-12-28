@@ -61,6 +61,8 @@ pattern is ambiguous or missing. Other versions are rejected, not guessed at.
 6. **`--bootstrap-url`:** rewrites the native `/env_settings` bootstrap URL to
    your base URL (`scheme://host[:port]`). The new `host:port` must not be longer
    than the original.
+   With a server public key, the saved login is also kept on a kind-9/14 kick
+   by default; `--no-keep-login-on-kick` disables that edit.
 7. **`--side-by-side`:** changes the package name to
    `com.supercell.hayday.v1_43_150` (in the manifest, its provider authorities
    and the resource table) and the app name to "Hay Day 1.43.150", so the
@@ -145,6 +147,8 @@ hd-patcher \
 | `--server-public-key` | 64 hex characters, your server's X25519 public key. |
 | `--allow-local-ranges` | Allow private-IPv4 servers (needs the key option). |
 | `--bootstrap-url` | Replace the native `/env_settings` base URL (needs the key option). |
+| `--no-keep-login-on-kick` | Disable keeping the saved login on a kind-9/14 kick (needs the key option). |
+| `--keep-login-on-kick` | Explicitly enable keeping the saved login on a kind-9/14 kick; this is the default with the key option. |
 | `--side-by-side` | Change the package and app name so the original app can stay installed. |
 | `--keystore`, `--storepass`, `--alias` | PKCS#12 signing keystore (defaults: `debug.keystore`, `android`, `haydaydebug`), created if absent. Keystores made by `keytool` (PKCS#12, its default since JDK 9) work; convert a legacy JKS one with `keytool -importkeystore -deststoretype pkcs12`. Debug defaults only; use your own key for anything else. |
 
