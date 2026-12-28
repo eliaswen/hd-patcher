@@ -57,9 +57,13 @@ struct Args {
     /// StatusNotice: flips the type-9 dialog-dismiss branch so OK/Cancel
     /// restarts without clearing the account id and token. Supported on x86,
     /// arm64-v8a and armeabi-v7a (on ARM the covering integrity region is
-    /// copied and retargeted first). Requires --server-public-key.
-    #[arg(long)]
+    /// copied and retargeted first). Enabled by default with --server-public-key.
+    #[arg(long, conflicts_with = "no_keep_login_on_kick")]
     keep_login_on_kick: bool,
+
+    /// Clear the saved login on a kind-9/14 kick (requires --server-public-key).
+    #[arg(long)]
+    no_keep_login_on_kick: bool,
 
     /// Install next to the original app instead of replacing it: changes the
     /// package name to com.supercell.hayday.v1_43_150 and the app name to
@@ -90,7 +94,7 @@ fn main() -> Result<()> {
             key: hd_patcher::parse_key(hex)?,
             allow_local_ranges: args.allow_local_ranges,
             bootstrap_url: args.bootstrap_url.clone(),
-            keep_login_on_kick: args.keep_login_on_kick,
+            keep_login_on_kick: !args.no_keep_login_on_kick,
             disable_tagging: false,
         }),
         None => {
@@ -102,6 +106,9 @@ fn main() -> Result<()> {
             }
             if args.keep_login_on_kick {
                 bail!("--keep-login-on-kick requires --server-public-key");
+            }
+            if args.no_keep_login_on_kick {
+                bail!("--no-keep-login-on-kick requires --server-public-key");
             }
             None
         }
@@ -133,4 +140,28 @@ fn main() -> Result<()> {
         println!("Bootstrap /env_settings will be fetched from {base}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kick_login_option_defaults_to_enabled_and_can_be_disabled() {
+        let args = Args::try_parse_from(["hd-patcher", "--apk", "in.apk", "-o", "out.apk"])
+            .unwrap();
+        assert!(!args.no_keep_login_on_kick);
+
+        let args = Args::try_parse_from([
+            "hd-patcher", "--apk", "in.apk", "-o", "out.apk", "--no-keep-login-on-kick",
+        ])
+        .unwrap();
+        assert!(args.no_keep_login_on_kick);
+        assert!(Args::try_parse_from([
+            "hd-patcher", "--apk", "in.apk", "-o", "out.apk", "--no-keep-login-on-kick",
+            "--keep-login-on-kick",
+        ])
+        .is_err());
+        assert!(hd_patcher::NativeOptions::default().keep_login_on_kick);
+    }
 }

@@ -92,9 +92,9 @@ pub fn is_libg(name: &str) -> bool {
 
 /// Native edits to apply to every supported `libg.so`.
 ///
-/// Every option is off by default. Always set `key`: its default is all zeros,
+/// Login preservation is enabled by default. Always set `key`: its default is all zeros,
 /// which is not a usable server key.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Options {
     /// Replacement server public key (X25519, 32 bytes).
     pub key: [u8; 32],
@@ -106,6 +106,18 @@ pub struct Options {
     pub keep_login_on_kick: bool,
     #[doc(hidden)]
     pub disable_tagging: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            key: [0; 32],
+            allow_local_ranges: false,
+            bootstrap_url: None,
+            keep_login_on_kick: true,
+            disable_tagging: false,
+        }
+    }
 }
 
 /// Patch one library in place and return a human-readable note per edit.
