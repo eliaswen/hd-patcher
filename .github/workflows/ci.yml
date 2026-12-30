@@ -295,6 +295,20 @@ jobs:
           retention-days: 1
 
       - name: Download Pages test artifact
+        id: download_pages
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: pages-ci-smoke
+          path: pages-test
+
+      # A just-finalized artifact may not yet be visible in the list API.
+      - name: Wait for artifact registration
+        if: steps.download_pages.outcome == 'failure'
+        run: sleep 10
+
+      - name: Retry Pages test artifact download
+        if: steps.download_pages.outcome == 'failure'
         uses: actions/download-artifact@v8
         with:
           name: pages-ci-smoke
