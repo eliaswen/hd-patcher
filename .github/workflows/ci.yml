@@ -66,6 +66,17 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify complete history for release notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse --is-shallow-repository)" = false
+          git rev-parse --verify HEAD^ >/dev/null
+          git tag --merged HEAD^ --sort=-version:refname
+          git log -1 --pretty=%s HEAD^
 
       - name: Detect release commit
         id: release_commit
